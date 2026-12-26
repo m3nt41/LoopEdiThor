@@ -1,12 +1,20 @@
-use std::{sync::mpsc::TryRecvError, time::Duration};
+mod runtime;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc::Receiver},
+    time::Duration,
+};
 
 use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::{
-    audio::{Audio, DeviceInfo, Event, Telemetry},
+    audio::{Audio, Catalog, Choice, DeviceInfo, Options, Telemetry},
     engine::{Action, Command, EffectsConfig, Pending, State, TRACK_COUNT, Tempo, TrackSnapshot},
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
+    session::{MAX_COMPENSATION_MS, Session},
+    session_io::{self, Event as FileEvent},
 };
 
 const SESSION_NAME_ID: &str = "session-name";
@@ -17,11 +25,23 @@ enum AudioState {
     Failed(String),
 }
 
+struct StartingAudio {
+    audio: Audio,
+    options: Options,
+    session: Option<Arc<Session>>,
+    file: Option<PathBuf>,
+}
+
+enum ExportGoal {
+    Save(PathBuf),
+    ChangeDevices(Options),
+}
+
 pub(crate) struct LoopApp {
     audio: Option<Audio>,
     state: AudioState,
     telemetry: Telemetry,
-    notice: Option<&'static str>,
+    notice: Option<String>,
     input_gain: f32,
     master: f32,
     monitor: bool,
@@ -32,6 +52,17 @@ pub(crate) struct LoopApp {
     settings_open: bool,
     tempo: Tempo,
     effects: EffectsConfig,
+    compensation_ms: u16,
+    options: Options,
+    draft_options: Options,
+    devices: Catalog,
+    scan: Option<Receiver<Result<Catalog, String>>>,
+    starting_audio: Option<StartingAudio>,
+    recovered: Option<Arc<Session>>,
+    export_goal: Option<ExportGoal>,
+    io: Option<Receiver<FileEvent>>,
+    file: Option<PathBuf>,
+    confirm_open: bool,
     history: [f32; 64],
     history_next: usize,
 }
@@ -55,6 +86,17 @@ impl LoopApp {
             settings_open: false,
             tempo: Tempo::default(),
             effects: EffectsConfig::default(),
+            compensation_ms: 0,
+            options: Options::default(),
+            draft_options: Options::default(),
+            devices: Catalog::default(),
+            scan: None,
+            starting_audio: None,
+            recovered: None,
+            export_goal: None,
+            io: None,
+            file: None,
+            confirm_open: false,
             history: [0.0; 64],
             history_next: 0,
         };
@@ -62,88 +104,11 @@ impl LoopApp {
         app
     }
 
-    fn open_audio(&mut self) {
-        self.telemetry = Telemetry::default();
-        self.history.fill(0.0);
-        self.history_next = 0;
-        self.notice = None;
-        self.input_gain = 1.0;
-        self.master = 0.8;
-        self.monitor = false;
-        self.volumes = [1.0; TRACK_COUNT];
-        match Audio::start() {
-            Ok(mut audio) => {
-                let _ = audio.commands.push(Command::Tempo(self.tempo));
-                let _ = audio.commands.push(Command::Effects(self.effects));
-                self.audio = Some(audio);
-                self.state = AudioState::Opening;
-            }
-            Err(error) => self.state = AudioState::Failed(error),
-        }
-    }
-
-    fn poll_audio(&mut self) {
-        let Some(audio) = &mut self.audio else {
-            return;
-        };
-        loop {
-            match audio.events.try_recv() {
-                Ok(Event::Ready(info)) => self.state = AudioState::Ready(info),
-                Ok(Event::Failed(error)) => self.state = AudioState::Failed(error),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    if !matches!(self.state, AudioState::Failed(_)) {
-                        self.state = AudioState::Failed("El hilo de audio terminó.".into());
-                    }
-                    break;
-                }
-            }
-        }
-        if matches!(self.state, AudioState::Failed(_)) {
-            self.telemetry = Telemetry::default();
-            self.history.fill(0.0);
-            self.audio = None;
-            return;
-        }
-
-        let mut input_peak: f32 = 0.0;
-        let mut output_peak: f32 = 0.0;
-        while let Ok(packet) = audio.snapshots.pop() {
-            let meters = packet.engine.meters;
-            self.history[self.history_next] = meters.output;
-            self.history_next = (self.history_next + 1) % self.history.len();
-            input_peak = input_peak.max(meters.input);
-            output_peak = output_peak.max(meters.output);
-            self.telemetry = packet;
-            self.telemetry.engine.meters.input = input_peak;
-            self.telemetry.engine.meters.output = output_peak;
-        }
-    }
-
-    fn send(&mut self, command: Command) -> bool {
-        let Some(audio) = &mut self.audio else {
-            return false;
-        };
-        if audio.commands.push(command).is_err() {
-            self.notice = Some("El motor está ocupado. Repite la acción.");
-            false
-        } else {
-            self.notice = None;
-            true
-        }
-    }
-
-    fn rate(&self) -> u32 {
-        match &self.state {
-            AudioState::Ready(info) => info.output_rate,
-            _ => 0,
-        }
-    }
-
-    fn main_enabled(&self, state: State) -> bool {
-        self.rate() > 0
+    fn main_enabled(&self, track: &TrackSnapshot) -> bool {
+        self.controls_ready()
+            && !track.finishing
             && (self.telemetry.engine.meters.capture_active
-                || !matches!(state, State::Empty | State::Playing))
+                || !matches!(track.state, State::Empty | State::Playing))
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
@@ -176,9 +141,11 @@ impl LoopApp {
         for action in shortcuts {
             match action {
                 Shortcut::Fullscreen => toggle_fullscreen(ctx),
+                Shortcut::Save => self.save_session(),
+                Shortcut::Open => self.open_session(),
                 Shortcut::Select(track) => self.selected = track,
                 Shortcut::Act
-                    if self.main_enabled(self.telemetry.engine.tracks[self.selected].state) =>
+                    if self.main_enabled(&self.telemetry.engine.tracks[self.selected]) =>
                 {
                     self.send(Command::Track(self.selected, Action::Main));
                 }
@@ -250,7 +217,7 @@ impl LoopApp {
             INK
         };
         let tempo = if marking_time {
-            format!("{} BPM · {beat}/{}", self.tempo.bpm, self.tempo.beats)
+            format!("{} BPM {}/4 · {beat}", self.tempo.bpm, self.tempo.beats)
         } else {
             format!("{} BPM · {}/4", self.tempo.bpm, self.tempo.beats)
         };
@@ -258,9 +225,15 @@ impl LoopApp {
             layout.tempo.center(),
             Align2::CENTER_CENTER,
             tempo,
-            style.mono(13.0),
+            style.mono(if style.compact { 11.0 } else { 13.0 }),
             beat_color,
         );
+        ui.interact(
+            layout.tempo,
+            ui.make_persistent_id("tiempo-actual"),
+            Sense::hover(),
+        )
+        .on_hover_text("Tempo, compás y tiempo actual");
         ui.interact(
             layout.scope,
             ui.make_persistent_id("master-scope"),
@@ -286,6 +259,29 @@ impl LoopApp {
             keycap("CFG", "Configuración", true, self.settings_open),
         ) {
             self.settings_open = !self.settings_open;
+            if self.settings_open {
+                self.scan_devices();
+            }
+        }
+        if style.button(
+            ui,
+            layout.save,
+            Keycap {
+                icon: Some(Icon::Save),
+                ..keycap("", "Guardar sesión (Ctrl+S)", !self.busy(), false)
+            },
+        ) {
+            self.save_session();
+        }
+        if style.button(
+            ui,
+            layout.open,
+            Keycap {
+                icon: Some(Icon::Open),
+                ..keycap("", "Abrir sesión (Ctrl+O)", !self.busy(), false)
+            },
+        ) {
+            self.open_session();
         }
         if style.button(
             ui,
@@ -303,7 +299,7 @@ impl LoopApp {
     }
 
     fn mixer(&mut self, ui: &Ui, style: Style, layout: &Layout) {
-        let ready = self.rate() > 0;
+        let ready = self.controls_ready();
         let p = ui.painter();
         let meters = self.telemetry.engine.meters;
         style.panel(p, layout.input.panel, None);
@@ -496,32 +492,93 @@ impl LoopApp {
     fn settings(&mut self, ctx: &egui::Context) {
         let mut tempo = self.tempo;
         let mut effects = self.effects;
+        let mut compensation = self.compensation_ms;
+        let busy = self.busy();
+        let ready = self.controls_ready();
+        let mut apply_devices = false;
+        let mut scan = false;
         egui::Window::new("Configuración")
             .open(&mut self.settings_open)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.add_enabled_ui(ready, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut tempo.bpm)
+                                .range(40..=240)
+                                .suffix(" BPM"),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut tempo.beats)
+                                .range(2..=7)
+                                .suffix("/4"),
+                        );
+                    });
+                    ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
                     ui.add(
-                        egui::DragValue::new(&mut tempo.bpm)
-                            .range(40..=240)
-                            .suffix(" BPM"),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut tempo.beats)
-                            .range(2..=7)
-                            .suffix("/4"),
+                        egui::Slider::new(&mut compensation, 0..=MAX_COMPENSATION_MS)
+                            .suffix(" ms")
+                            .text("Compensación de grabación"),
                     );
                 });
-                ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
+                ui.separator();
+                ui.add_enabled_ui(!busy, |ui| {
+                    device_choice(
+                        ui,
+                        "Entrada",
+                        &mut self.draft_options.input,
+                        &self.devices.inputs,
+                    );
+                    device_choice(
+                        ui,
+                        "Salida",
+                        &mut self.draft_options.output,
+                        &self.devices.outputs,
+                    );
+                    let label = self
+                        .draft_options
+                        .buffer
+                        .map_or_else(|| "Automático".into(), |size| format!("{size} muestras"));
+                    egui::ComboBox::from_label("Búfer")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.draft_options.buffer, None, "Automático");
+                            for size in [128, 256, 512, 1024, 2048] {
+                                ui.selectable_value(
+                                    &mut self.draft_options.buffer,
+                                    Some(size),
+                                    format!("{size} muestras"),
+                                );
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        scan = ui
+                            .add_enabled(
+                                self.scan.is_none(),
+                                egui::Button::new("Actualizar dispositivos"),
+                            )
+                            .clicked();
+                        apply_devices = ui.button("Aplicar audio").clicked();
+                    });
+                });
             });
         self.set_tempo(tempo);
         self.set_effects(effects);
+        if compensation != self.compensation_ms && self.send(Command::Compensation(compensation)) {
+            self.compensation_ms = compensation;
+        }
+        if scan {
+            self.scan_devices();
+        }
+        if apply_devices {
+            self.export_session(ExportGoal::ChangeDevices(self.draft_options.clone()));
+        }
     }
 
     fn track(&mut self, ui: &Ui, style: Style, layout: Track, index: usize) {
         let rate = self.rate();
-        let ready = rate > 0;
+        let ready = self.controls_ready();
         let capturing = self.telemetry.engine.meters.capture_active;
         let track = self.telemetry.engine.tracks[index];
         let color = COLORS[index];
@@ -552,6 +609,7 @@ impl LoopApp {
         );
         let pending = self.telemetry.engine.pending[index];
         let state = match pending {
+            Pending::None if track.finishing => "CERRANDO TOMA",
             Pending::None => state_label(track.state),
             Pending::Record => "REC EN COLA",
             Pending::Close => "CIERRE EN COLA",
@@ -614,6 +672,7 @@ impl LoopApp {
                     icon: Some(Icon::Dub),
                     light: dubbing.then_some(RED),
                     enabled: ready
+                        && !track.finishing
                         && (dubbing || (capturing && (playing || track.state == State::Stopped))),
                 },
                 Action::Overdub,
@@ -678,7 +737,7 @@ impl LoopApp {
                 hint,
                 icon: Some(icon),
                 light: Some(led),
-                enabled: self.main_enabled(track.state),
+                enabled: self.main_enabled(&track),
             },
             progress.or_else(|| recording.then_some(1.0)),
             recording || playing,
@@ -736,8 +795,17 @@ impl LoopApp {
             let hint = rate.map_or_else(|| text.clone(), |rate| format!("{text} · {rate} Hz"));
             readout(ui, style, rect, &text, &hint, DIM);
         }
-        if let Some(notice) = self.notice {
-            readout(ui, style, layout.status, "Motor ocupado", notice, COLORS[4]);
+        if self.busy() && self.audio.is_some() {
+            readout(
+                ui,
+                style,
+                layout.status,
+                "Procesando sesión…",
+                "Copiando, guardando, abriendo o cambiando dispositivos",
+                DIM,
+            );
+        } else if let Some(notice) = &self.notice {
+            readout(ui, style, layout.status, notice, notice, COLORS[4]);
         } else {
             readout(ui, style, layout.status, status, detail, color);
         }
@@ -750,7 +818,7 @@ impl LoopApp {
                     hint: "Reabrir los dispositivos de audio",
                     icon: None,
                     light: Some(RED),
-                    enabled: true,
+                    enabled: !self.busy(),
                 },
             ) {
                 self.open_audio();
@@ -782,13 +850,34 @@ impl LoopApp {
                 DIM,
             );
         }
+        let input_clicked = ui
+            .interact(
+                layout.input,
+                ui.make_persistent_id("Elegir dispositivo de entrada"),
+                Sense::click(),
+            )
+            .clicked();
+        let output_clicked = ui
+            .interact(
+                layout.output,
+                ui.make_persistent_id("Elegir dispositivo de salida"),
+                Sense::click(),
+            )
+            .clicked();
+        if input_clicked || output_clicked {
+            self.settings_open = true;
+            self.scan_devices();
+        }
     }
 }
 
 impl eframe::App for LoopApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_audio();
-        if self.audio.is_some() {
+        self.poll_starting_audio();
+        self.poll_io();
+        self.poll_scan();
+        if self.audio.is_some() || self.busy() || self.scan.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
@@ -820,6 +909,8 @@ impl eframe::App for LoopApp {
                         ("Q · W · E · R · T", "Silenciar o activar las pistas 1 a 5"),
                         ("Ctrl+Z", "Deshacer la última capa"),
                         ("Esc", "Detener todas las pistas"),
+                        ("Ctrl+S", "Guardar sesión"),
+                        ("Ctrl+O", "Abrir sesión"),
                         ("F11", "Alternar pantalla completa"),
                     ] {
                         ui.horizontal(|ui| {
@@ -832,6 +923,23 @@ impl eframe::App for LoopApp {
         if self.settings_open {
             self.settings(ui.ctx());
         }
+        if self.confirm_open {
+            egui::Window::new("Abrir otra sesión")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Al abrir otro archivo se sustituirán los loops actuales.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancelar").clicked() {
+                            self.confirm_open = false;
+                        }
+                        if ui.button("Abrir archivo").clicked() {
+                            self.confirm_open = false;
+                            self.io = Some(session_io::open());
+                        }
+                    });
+                });
+        }
     }
 }
 
@@ -843,6 +951,20 @@ fn keycap<'a>(label: &'a str, hint: &'a str, enabled: bool, active: bool) -> Key
         light: active.then_some(GREEN),
         enabled,
     }
+}
+
+fn device_choice(ui: &mut Ui, label: &str, selected: &mut Option<Choice>, choices: &[Choice]) {
+    let current = selected
+        .as_ref()
+        .map_or_else(|| "Predeterminado de Windows".into(), Choice::label);
+    egui::ComboBox::from_label(label)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, "Predeterminado de Windows");
+            for choice in choices {
+                ui.selectable_value(selected, Some(choice.clone()), choice.label());
+            }
+        });
 }
 
 fn readout(ui: &Ui, style: Style, rect: Rect, text: &str, hint: &str, color: Color32) {
@@ -891,6 +1013,8 @@ fn toggle_fullscreen(ctx: &egui::Context) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shortcut {
     Fullscreen,
+    Save,
+    Open,
     Select(usize),
     Act,
     Mute(usize),
@@ -903,13 +1027,15 @@ fn shortcut(key: Key, modifiers: egui::Modifiers, typing: bool) -> Option<Shortc
     if plain && key == Key::F11 {
         return Some(Shortcut::Fullscreen);
     }
-    if typing {
-        return None;
+    if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd {
+        return match key {
+            Key::S => Some(Shortcut::Save),
+            Key::O => Some(Shortcut::Open),
+            Key::Z if !typing => Some(Shortcut::Undo),
+            _ => None,
+        };
     }
-    if key == Key::Z && modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd {
-        return Some(Shortcut::Undo);
-    }
-    if !plain {
+    if typing || !plain {
         return None;
     }
     match key {

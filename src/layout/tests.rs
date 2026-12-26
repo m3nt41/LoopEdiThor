@@ -60,6 +60,8 @@ fn check(layout: &Layout, available: Rect) {
             header.session,
             header.tempo,
             header.scope,
+            header.save,
+            header.open,
             header.settings,
             header.shortcuts,
             header.fullscreen,
@@ -97,6 +99,8 @@ fn check(layout: &Layout, available: Rect) {
     let mut buttons = vec![
         header.shortcuts,
         header.settings,
+        header.save,
+        header.open,
         header.fullscreen,
         footer.retry,
     ];

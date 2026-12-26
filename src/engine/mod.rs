@@ -3,6 +3,7 @@ mod effects;
 mod track;
 mod waveform;
 
+use crate::session::{MAX_COMPENSATION_MS, MixSettings, Session};
 use clock::Clock;
 pub(crate) use clock::Tempo;
 use effects::Effects;
@@ -24,6 +25,7 @@ pub(crate) enum Command {
     Monitor(bool),
     Tempo(Tempo),
     Effects(EffectsConfig),
+    Compensation(u16),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub(crate) struct Engine {
     effects: Effects,
     effects_config: EffectsConfig,
     pending: [Option<(Action, Pending)>; TRACK_COUNT],
+    rate: u32,
+    compensation_ms: u16,
 }
 
 pub(crate) fn recording_limit(sample_rate: u32) -> usize {
@@ -88,6 +92,8 @@ impl Engine {
             effects: Effects::new(sample_rate),
             effects_config: EffectsConfig::default(),
             pending: [None; TRACK_COUNT],
+            rate: sample_rate,
+            compensation_ms: 0,
         }
     }
 
@@ -114,6 +120,13 @@ impl Engine {
                 self.effects_config = effects.normalized();
                 self.effects
                     .configure(self.effects_config, self.clock.tempo.bpm);
+            }
+            Command::Compensation(ms) => {
+                self.compensation_ms = ms.min(MAX_COMPENSATION_MS);
+                let frames = (self.rate as usize * usize::from(self.compensation_ms) + 500) / 1_000;
+                for track in &mut self.tracks {
+                    track.set_latency(frames);
+                }
             }
         }
     }
@@ -200,6 +213,75 @@ impl Engine {
         for track in &mut self.tracks {
             track.update_waveform(pages_per_track);
         }
+    }
+
+    pub fn hold_output(&mut self) {
+        self.master_volume = 0.0;
+        self.target_master_volume = 0.0;
+    }
+
+    pub fn prepare_export(&self, session: &mut Session) -> bool {
+        if self.pending.iter().any(Option::is_some)
+            || self
+                .tracks
+                .iter()
+                .zip(&session.tracks)
+                .any(|(track, saved)| track.is_capturing() || track.frames() != saved.samples.len())
+        {
+            return false;
+        }
+        session.rate = self.rate;
+        session.mix = MixSettings {
+            tempo: self.clock.tempo,
+            effects: self.effects_config,
+            input_gain: self.target_input_gain,
+            master: self.target_master_volume,
+            compensation_ms: self.compensation_ms,
+        };
+        for (track, saved) in self.tracks.iter().zip(&mut session.tracks) {
+            saved.settings = track.settings();
+        }
+        true
+    }
+
+    pub fn copy_track(&self, track: usize, offset: usize, output: &mut [f32]) {
+        self.tracks[track].copy_samples(offset, output);
+    }
+
+    pub fn recover(&mut self) -> Session {
+        self.pending.fill(None);
+        self.tracks.iter_mut().for_each(Track::interrupt);
+        let mut session = Session::allocate(
+            String::new(),
+            self.rate,
+            std::array::from_fn(|index| self.tracks[index].frames()),
+        );
+        self.prepare_export(&mut session);
+        for (index, track) in session.tracks.iter_mut().enumerate() {
+            self.copy_track(index, 0, &mut track.samples);
+        }
+        session
+    }
+
+    pub fn restore(&mut self, session: &Session) -> Result<(), &'static str> {
+        let frames = session.tracks.each_ref().map(|track| {
+            (track.samples.len() * self.rate as usize + session.rate as usize / 2)
+                / session.rate as usize
+        });
+        if frames.iter().any(|&len| len > recording_limit(self.rate)) {
+            return Err(
+                "Una pista supera el límite de duración de la frecuencia de salida elegida.",
+            );
+        }
+        for ((track, saved), len) in self.tracks.iter_mut().zip(&session.tracks).zip(frames) {
+            track.restore(saved, session.rate, self.rate, len);
+        }
+        self.apply(Command::Tempo(session.mix.tempo));
+        self.apply(Command::Effects(session.mix.effects));
+        self.apply(Command::InputGain(session.mix.input_gain));
+        self.apply(Command::MasterVolume(session.mix.master));
+        self.apply(Command::Compensation(session.mix.compensation_ms));
+        Ok(())
     }
 }
 

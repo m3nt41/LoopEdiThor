@@ -8,3 +8,11 @@ authors = ["m3nt41"]
 cpal = "0.15.3"
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11"] }
 rtrb = "0.3"
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+zip = { version = "4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }

@@ -1,4 +1,73 @@
 use super::{Action, Command, Engine, Pending, State, TRACK_COUNT, Tempo, recording_limit};
+use crate::session::Session;
+
+#[test]
+fn latency_compensation_aligns_initial_take_and_preserves_the_tail() {
+    let mut engine = unity_engine(1_000);
+    engine.apply(Command::Compensation(3));
+    command(&mut engine, 0, Action::Record);
+    for sample in [-0.8, -0.8, -0.8, 0.1, 0.2, 0.3] {
+        engine.render(Some(sample));
+    }
+    command(&mut engine, 0, Action::Main);
+    assert!(engine.snapshot().tracks[0].finishing);
+    for sample in [0.4, 0.5, 0.6] {
+        engine.render(Some(sample));
+    }
+    assert!(!engine.snapshot().tracks[0].finishing);
+    let session = engine.recover();
+    assert_eq!(&*session.tracks[0].samples, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    assert_eq!(session.mix.compensation_ms, 3);
+}
+
+#[test]
+fn compensated_overdub_writes_at_the_original_playhead() {
+    let mut engine = unity_engine(1_000);
+    record(&mut engine, 0, 8, 0.2);
+    command(&mut engine, 0, Action::Main);
+    engine.apply(Command::Compensation(3));
+    engine.render(None);
+    command(&mut engine, 0, Action::Overdub);
+    for sample in [-0.9, -0.9, -0.9, 0.1] {
+        engine.render(Some(sample));
+    }
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..3 {
+        engine.render(Some(0.1));
+    }
+    let session = engine.recover();
+    for (&actual, expected) in session.tracks[0]
+        .samples
+        .iter()
+        .zip([0.2, 0.3, 0.3, 0.3, 0.3, 0.2, 0.2, 0.2])
+    {
+        near(actual, expected);
+    }
+}
+
+#[test]
+fn copying_and_restoring_at_another_rate_preserves_duration_and_mute() {
+    let mut original = unity_engine(48_000);
+    record(&mut original, 0, 12, 0.25);
+    command(&mut original, 0, Action::Main);
+    command(&mut original, 0, Action::SetVolume(0.4));
+    command(&mut original, 0, Action::ToggleMute);
+    let mut session = Session::allocate("Prueba".into(), 48_000, [12, 0, 0, 0, 0]);
+    assert!(original.prepare_export(&mut session));
+    original.copy_track(0, 0, &mut session.tracks[0].samples);
+    let mut restored = unity_engine(96_000);
+    restored.restore(&session).unwrap();
+    let checkpoint = restored.recover();
+    assert_eq!(checkpoint.tracks[0].samples.len(), 24);
+    assert!(
+        checkpoint.tracks[0]
+            .samples
+            .iter()
+            .all(|&sample| sample == 0.25)
+    );
+    assert!(checkpoint.tracks[0].settings.muted);
+    near(checkpoint.tracks[0].settings.volume, 0.4);
+}
 
 fn command(engine: &mut Engine, index: usize, action: Action) {
     engine.apply(Command::Track(index, action));

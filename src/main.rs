@@ -5,6 +5,8 @@ mod audio;
 mod engine;
 mod layout;
 mod panel;
+mod session;
+mod session_io;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

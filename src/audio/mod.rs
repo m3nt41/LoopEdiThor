@@ -1,4 +1,5 @@
 mod capture;
+mod devices;
 
 use std::{
     sync::{
@@ -13,12 +14,14 @@ use std::{
 use cpal::{
     Device, FromSample, OutputCallbackInfo, Sample, SampleFormat, SizedSample, Stream,
     StreamConfig,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    traits::{DeviceTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::engine::{Command, Engine, Snapshot};
+use crate::session::Session;
 use capture::Capture;
+pub(crate) use devices::{Catalog, Choice, Options};
 
 const INPUT_FAILED: u8 = 1;
 const OUTPUT_FAILED: u8 = 2;
@@ -33,7 +36,15 @@ pub(crate) struct DeviceInfo {
 
 pub(crate) enum Event {
     Ready(DeviceInfo),
-    Failed(String),
+    Failed {
+        message: String,
+        recovered: Option<Arc<Session>>,
+    },
+}
+
+pub(crate) struct Export {
+    pub session: Session,
+    pub valid: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -47,42 +58,72 @@ pub(crate) struct Audio {
     pub commands: Producer<Command>,
     pub snapshots: Consumer<Telemetry>,
     pub events: Receiver<Event>,
+    pub requests: Producer<Session>,
+    pub exports: Consumer<Export>,
     _shutdown: Sender<()>,
 }
 
 impl Audio {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(options: Options, initial: Option<Arc<Session>>) -> Result<Self, String> {
         let (commands, command_rx) = RingBuffer::new(64);
         let (snapshot_tx, snapshots) = RingBuffer::new(8);
+        let (requests, request_rx) = RingBuffer::new(1);
+        let (export_tx, exports) = RingBuffer::new(1);
+        let (return_tx, returned) = RingBuffer::new(1);
         let (event_tx, events) = mpsc::channel();
         let (shutdown, shutdown_rx) = mpsc::channel();
         thread::Builder::new()
             .name("loopedithor-audio".into())
-            .spawn(move || run_devices(command_rx, snapshot_tx, event_tx, shutdown_rx))
+            .spawn(move || {
+                let pipes = Pipes {
+                    commands: command_rx,
+                    snapshots: snapshot_tx,
+                    requests: request_rx,
+                    exports: export_tx,
+                    return_engine: return_tx,
+                };
+                run_devices(pipes, options, initial, event_tx, shutdown_rx, returned);
+            })
             .map_err(|error| format!("No se pudo iniciar el hilo de audio. {error}"))?;
         Ok(Self {
             commands,
             snapshots,
             events,
+            requests,
+            exports,
             _shutdown: shutdown,
         })
     }
 }
 
-fn run_devices(
+struct Pipes {
     commands: Consumer<Command>,
     snapshots: Producer<Telemetry>,
+    requests: Consumer<Session>,
+    exports: Producer<Export>,
+    return_engine: Producer<Box<Engine>>,
+}
+
+fn run_devices(
+    pipes: Pipes,
+    options: Options,
+    initial: Option<Arc<Session>>,
     events: Sender<Event>,
     shutdown: Receiver<()>,
+    mut returned: Consumer<Box<Engine>>,
 ) {
     let errors = Arc::new(AtomicU8::new(0));
-    let (input, output, info) = match open_devices(commands, snapshots, &errors) {
+    let (input, output, info) = match open_devices(pipes, &options, initial.as_deref(), &errors) {
         Ok(streams) => streams,
         Err(error) => {
-            let _ = events.send(Event::Failed(error));
+            let _ = events.send(Event::Failed {
+                message: error,
+                recovered: initial,
+            });
             return;
         }
     };
+    drop(initial);
     if events.send(Event::Ready(info)).is_err() {
         return;
     }
@@ -97,7 +138,14 @@ fn run_devices(
                 OUTPUT_FAILED => "la salida",
                 _ => "la entrada y la salida",
             };
-            let _ = events.send(Event::Failed(format!("Se interrumpió {device} de audio.")));
+            let recovered = returned
+                .pop()
+                .ok()
+                .map(|mut engine| Arc::new(engine.recover()));
+            let _ = events.send(Event::Failed {
+                message: format!("Se interrumpió {device} de audio."),
+                recovered,
+            });
             return;
         }
     }
@@ -122,25 +170,22 @@ macro_rules! build_stream {
 }
 
 fn open_devices(
-    commands: Consumer<Command>,
-    snapshots: Producer<Telemetry>,
+    pipes: Pipes,
+    options: &Options,
+    initial: Option<&Session>,
     errors: &Arc<AtomicU8>,
 ) -> Result<(Stream, Stream, DeviceInfo), String> {
     let host = cpal::default_host();
-    let input = host
-        .default_input_device()
-        .ok_or("El sistema no tiene un dispositivo de entrada predeterminado.")?;
-    let output = host
-        .default_output_device()
-        .ok_or("El sistema no tiene un dispositivo de salida predeterminado.")?;
+    let input = devices::select(&host, options.input.as_ref(), true)?;
+    let output = devices::select(&host, options.output.as_ref(), false)?;
     let in_supported = input
         .default_input_config()
         .map_err(|error| format!("No se pudo configurar la entrada predeterminada. {error}"))?;
     let out_supported = output
         .default_output_config()
         .map_err(|error| format!("No se pudo configurar la salida predeterminada. {error}"))?;
-    let in_config = in_supported.config();
-    let out_config = out_supported.config();
+    let in_config = devices::config(&in_supported, options.buffer, "entrada")?;
+    let out_config = devices::config(&out_supported, options.buffer, "salida")?;
     let input_rate = in_config.sample_rate.0;
     let output_rate = out_config.sample_rate.0;
     if input_rate == 0 || output_rate == 0 || in_config.channels == 0 || out_config.channels == 0 {
@@ -160,6 +205,12 @@ fn open_devices(
     };
     let (sender, receiver) = RingBuffer::new((input_rate as usize / 4).max(2));
     let overflow = Arc::new(AtomicBool::new(false));
+    let mut engine = Box::new(Engine::new(output_rate));
+    if let Some(session) = initial {
+        engine.restore(session)?;
+    }
+    // The UI releases the master after retiring any previous output stream.
+    engine.hold_output();
     let input = build_stream!(
         in_supported.sample_format(),
         build_input,
@@ -177,9 +228,9 @@ fn open_devices(
         Render {
             capture: Capture::new(receiver, input_rate, output_rate),
             overflow,
-            engine: Engine::new(output_rate),
-            commands,
-            snapshots,
+            engine: Some(engine),
+            pipes,
+            export: None,
             output_rate,
             frames_since_snapshot: 0,
             render_load: 0.0,
@@ -234,12 +285,54 @@ where
 struct Render {
     capture: Capture,
     overflow: Arc<AtomicBool>,
-    engine: Engine,
-    commands: Consumer<Command>,
-    snapshots: Producer<Telemetry>,
+    engine: Option<Box<Engine>>,
+    pipes: Pipes,
+    export: Option<ExportProgress>,
     output_rate: u32,
     frames_since_snapshot: usize,
     render_load: f32,
+}
+
+struct ExportProgress {
+    result: Export,
+    track: usize,
+    offset: usize,
+}
+
+impl ExportProgress {
+    fn copy(&mut self, engine: &Engine, mut budget: usize) {
+        if !self.result.valid {
+            return;
+        }
+        while budget > 0 && self.track < self.result.session.tracks.len() {
+            let samples = &mut self.result.session.tracks[self.track].samples;
+            let count = (samples.len() - self.offset).min(budget);
+            engine.copy_track(
+                self.track,
+                self.offset,
+                &mut samples[self.offset..self.offset + count],
+            );
+            self.offset += count;
+            budget -= count;
+            if self.offset == samples.len() {
+                self.track += 1;
+                self.offset = 0;
+            }
+        }
+    }
+
+    fn done(&self) -> bool {
+        !self.result.valid || self.track == self.result.session.tracks.len()
+    }
+}
+
+impl Drop for Render {
+    fn drop(&mut self) {
+        // CPAL has stopped delivering samples before dropping its callback.
+        if let Some(engine) = self.engine.take() {
+            let _ = self.pipes.return_engine.push(engine);
+        }
+    }
 }
 
 fn build_output<T: SizedSample + FromSample<f32>>(
@@ -276,35 +369,62 @@ impl Render {
         info: &OutputCallbackInfo,
     ) {
         let started = Instant::now();
+        let Some(engine) = self.engine.as_mut() else {
+            data.fill(T::EQUILIBRIUM);
+            return;
+        };
         let mut command_handled = false;
-        for _ in 0..MAX_COMMANDS_PER_BLOCK {
-            let Ok(command) = self.commands.pop() else {
-                break;
-            };
-            self.engine.apply(command);
-            command_handled = true;
+        if self.export.is_none() {
+            for _ in 0..MAX_COMMANDS_PER_BLOCK {
+                let Ok(command) = self.pipes.commands.pop() else {
+                    break;
+                };
+                engine.apply(command);
+                command_handled = true;
+            }
+            if self.pipes.commands.slots() == 0
+                && let Ok(mut session) = self.pipes.requests.pop()
+            {
+                let valid = engine.prepare_export(&mut session);
+                self.export = Some(ExportProgress {
+                    result: Export { session, valid },
+                    track: 0,
+                    offset: 0,
+                });
+            }
         }
         self.capture
             .begin_block(self.overflow.swap(false, Ordering::Relaxed));
         for frame in data.chunks_mut(channels) {
-            frame.fill(T::from_sample(self.engine.render(self.capture.next())));
+            frame.fill(T::from_sample(engine.render(self.capture.next())));
         }
         let frames = data.len() / channels;
-        self.engine.update_waveforms(frames);
+        engine.update_waveforms(frames);
+        if let Some(progress) = &mut self.export {
+            progress.copy(engine, frames.saturating_mul(64).clamp(256, 32_768));
+        }
+        if self.pipes.exports.slots() > 0
+            && self.export.as_ref().is_some_and(ExportProgress::done)
+            && let Some(mut progress) = self.export.take()
+            && let Err(rtrb::PushError::Full(result)) = self.pipes.exports.push(progress.result)
+        {
+            progress.result = result;
+            self.export = Some(progress);
+        }
         let block_seconds = frames.max(1) as f32 / self.output_rate as f32;
         let load = started.elapsed().as_secs_f32() / block_seconds;
         self.render_load += (load - self.render_load) * 0.08;
         self.frames_since_snapshot = self.frames_since_snapshot.saturating_add(frames);
         if (command_handled || self.frames_since_snapshot >= self.output_rate as usize / 90)
-            && self.snapshots.slots() > 0
+            && self.pipes.snapshots.slots() > 0
         {
             let times = info.timestamp();
             let output_latency_ms = times
                 .playback
                 .duration_since(&times.callback)
                 .map(|duration| duration.as_secs_f32() * 1_000.0);
-            let _ = self.snapshots.push(Telemetry {
-                engine: self.engine.snapshot(),
+            let _ = self.pipes.snapshots.push(Telemetry {
+                engine: engine.snapshot(),
                 output_latency_ms,
                 render_load: Some(self.render_load),
             });

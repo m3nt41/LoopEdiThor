@@ -25,6 +25,8 @@ pub(crate) enum Icon {
     Stop,
     Record,
     Dub,
+    Save,
+    Open,
     Fullscreen,
 }
 
@@ -604,6 +606,33 @@ fn symbol(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
                     Stroke::new(size * 0.13, color),
                 );
             }
+        }
+        Icon::Save => {
+            let stroke = Stroke::new(size * 0.10, color);
+            let outer = Rect::from_center_size(center, Vec2::splat(size * 0.96));
+            let slot = Rect::from_min_size(center + vec2(-r * 0.46, -r * 0.81), vec2(r, r * 0.65));
+            let label =
+                Rect::from_min_size(center + vec2(-r * 0.55, r * 0.27), vec2(r * 1.1, r * 0.63));
+            for rect in [outer, slot, label] {
+                p.rect_stroke(rect, 1.0, stroke, StrokeKind::Inside);
+            }
+        }
+        Icon::Open => {
+            p.add(Shape::closed_line(
+                [
+                    (-1.0, 0.73),
+                    (-1.0, -0.71),
+                    (-0.24, -0.71),
+                    (0.04, -0.39),
+                    (0.78, -0.39),
+                    (0.78, -0.14),
+                    (1.05, -0.14),
+                    (0.73, 0.73),
+                ]
+                .map(|(x, y)| center + vec2(x, y) * r)
+                .to_vec(),
+                Stroke::new(size * 0.10, color),
+            ));
         }
         Icon::Fullscreen => {
             for x in [-1.0, 1.0] {

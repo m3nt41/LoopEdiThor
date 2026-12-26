@@ -1,4 +1,5 @@
 use super::waveform::{Peak, Preview, Waveform};
+use crate::session::{SavedTrack, TrackSettings};
 
 const PAGE_FRAMES: usize = 256;
 
@@ -32,6 +33,7 @@ pub(crate) struct Snapshot {
     pub frames: usize,
     pub position: usize,
     pub can_undo: bool,
+    pub finishing: bool,
     pub waveform: Waveform,
 }
 
@@ -60,6 +62,19 @@ impl Clip {
     fn read(&self, frame: usize) -> f32 {
         let page = frame / PAGE_FRAMES;
         self.pages[page][usize::from(self.live[page])][frame % PAGE_FRAMES]
+    }
+
+    fn copy(&self, mut offset: usize, mut output: &mut [f32]) {
+        while !output.is_empty() {
+            let page = offset / PAGE_FRAMES;
+            let start = offset % PAGE_FRAMES;
+            let len = output.len().min(PAGE_FRAMES - start);
+            output[..len].copy_from_slice(
+                &self.pages[page][usize::from(self.live[page])][start..start + len],
+            );
+            offset += len;
+            output = &mut output[len..];
+        }
     }
 
     fn record(&mut self, frame: usize, sample: f32) {
@@ -131,11 +146,25 @@ pub(super) struct Track {
     transition_from: f32,
     transition_left: usize,
     preview: Preview,
+    latency: usize,
+    take: Option<Take>,
+    dub_latency: usize,
+    dub_skip: usize,
+    dub_tail: usize,
+}
+
+struct Take {
+    skip: usize,
+    written: usize,
 }
 
 impl Track {
     pub fn state(&self) -> State {
         self.state
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
     }
 
     pub fn new(max_frames: usize, fade_frames: usize) -> Self {
@@ -155,31 +184,38 @@ impl Track {
             transition_from: 0.0,
             transition_left: 0,
             preview: Preview::default(),
+            latency: 0,
+            take: None,
+            dub_latency: 0,
+            dub_skip: 0,
+            dub_tail: 0,
         }
     }
 
     pub fn apply(&mut self, action: Action) {
         match action {
             Action::Main => match self.state {
-                State::Empty => self.state = State::Recording,
+                State::Empty => self.start_recording(),
                 State::Recording => self.finish_recording(State::Playing),
                 State::Playing => self.begin_overdub(),
-                State::Overdubbing | State::Stopped => self.state = State::Playing,
+                State::Overdubbing => self.finish_overdub(State::Playing),
+                State::Stopped => self.state = State::Playing,
             },
             Action::Record => match self.state {
-                State::Empty => self.state = State::Recording,
+                State::Empty => self.start_recording(),
                 State::Recording => self.finish_recording(State::Playing),
                 _ => (),
             },
             Action::Play => match self.state {
                 State::Recording => self.finish_recording(State::Playing),
-                State::Overdubbing | State::Stopped => self.state = State::Playing,
+                State::Overdubbing => self.finish_overdub(State::Playing),
+                State::Stopped => self.state = State::Playing,
                 State::Playing => self.state = State::Stopped,
                 State::Empty => (),
             },
             Action::Overdub => match self.state {
                 State::Playing | State::Stopped => self.begin_overdub(),
-                State::Overdubbing => self.state = State::Playing,
+                State::Overdubbing => self.finish_overdub(State::Playing),
                 _ => (),
             },
             Action::Stop => self.stop(),
@@ -192,6 +228,8 @@ impl Track {
                 self.state = State::Empty;
                 self.clip.dirty_page = None;
                 self.preview = Preview::default();
+                self.take = None;
+                self.dub_tail = 0;
             }
             Action::Undo => {
                 if self.can_undo {
@@ -200,6 +238,7 @@ impl Track {
                     self.preview = Preview::default();
                     self.preview.dirty = true;
                     self.can_undo = false;
+                    self.dub_tail = 0;
                     if self.state == State::Overdubbing {
                         self.state = State::Playing;
                     }
@@ -219,21 +258,23 @@ impl Track {
     pub fn stop(&mut self) {
         match self.state {
             State::Recording => self.finish_recording(State::Stopped),
-            State::Playing | State::Overdubbing => self.state = State::Stopped,
+            State::Overdubbing => self.finish_overdub(State::Stopped),
+            State::Playing => self.state = State::Stopped,
             _ => (),
         }
     }
 
     pub fn render(&mut self, input: Option<f32>) -> f32 {
         if self.state == State::Recording {
-            self.clip.record(self.frames, input.unwrap_or(0.0));
-            self.preview.dirty = true;
             self.frames += 1;
+            self.capture(input);
             if self.frames == self.max_frames {
                 self.finish_recording(State::Playing);
             }
             return self.finish_sample(0.0);
         }
+
+        self.capture(input);
 
         let running = matches!(self.state, State::Playing | State::Overdubbing);
         let target = if running && !self.muted {
@@ -243,18 +284,11 @@ impl Track {
         };
         self.gain = super::ramp(self.gain, target, self.fade_frames);
         let mut sample = 0.0;
-        if running || (self.frames > 0 && self.gain > 0.0) {
+        if running || self.dub_tail > 0 || (self.frames > 0 && self.gain > 0.0) {
             sample = self.loop_sample() * self.gain;
-            if self.state == State::Overdubbing
-                && let Some(input) = input
-            {
-                if !self.overdub_written {
-                    self.clip.begin_overdub(self.frames);
-                    self.overdub_written = true;
-                    self.can_undo = true;
-                }
-                self.clip.overdub(self.position, input, self.frames);
-                self.preview.dirty = true;
+            if self.state == State::Overdubbing || self.dub_tail > 0 {
+                self.capture_overdub(input);
+                self.dub_tail = self.dub_tail.saturating_sub(1);
             }
             self.position += 1;
             if self.position == self.frames {
@@ -271,21 +305,41 @@ impl Track {
             frames: self.frames,
             position: self.position,
             can_undo: self.can_undo,
+            finishing: (self.take.is_some() && self.state != State::Recording) || self.dub_tail > 0,
             waveform: self.preview.visible,
         }
     }
 
     pub fn update_waveform(&mut self, budget: usize) {
         self.clip.refresh_peak(self.frames);
+        let available = self.available();
         self.preview
-            .update(self.frames.div_ceil(PAGE_FRAMES), budget, |page| {
+            .update(available.div_ceil(PAGE_FRAMES), budget, |page| {
                 self.clip.peak(page)
             });
     }
 
     fn begin_overdub(&mut self) {
+        if self.take.is_some() || self.dub_tail > 0 {
+            return;
+        }
         self.overdub_written = false;
+        self.dub_latency = self.latency;
+        self.dub_skip = self.latency;
         self.state = State::Overdubbing;
+    }
+
+    fn finish_overdub(&mut self, state: State) {
+        self.dub_tail = self.dub_latency;
+        self.state = state;
+    }
+
+    fn start_recording(&mut self) {
+        self.take = Some(Take {
+            skip: self.latency,
+            written: 0,
+        });
+        self.state = State::Recording;
     }
 
     fn finish_recording(&mut self, state: State) {
@@ -294,9 +348,57 @@ impl Track {
         } else {
             state
         };
+        if self.available() == self.frames {
+            self.take = None;
+        }
+    }
+
+    fn available(&self) -> usize {
+        self.take.as_ref().map_or(self.frames, |take| take.written)
+    }
+
+    fn capture(&mut self, input: Option<f32>) {
+        let Some(take) = &mut self.take else {
+            return;
+        };
+        if take.skip > 0 {
+            take.skip -= 1;
+            return;
+        }
+        if take.written < self.frames {
+            self.clip.record(take.written, input.unwrap_or(0.0));
+            self.preview.dirty = true;
+            take.written += 1;
+        }
+        if self.state != State::Recording && take.written == self.frames {
+            self.take = None;
+        }
+    }
+
+    fn capture_overdub(&mut self, input: Option<f32>) {
+        if self.dub_skip > 0 {
+            self.dub_skip -= 1;
+            return;
+        }
+        let Some(input) = input else {
+            return;
+        };
+        if !self.overdub_written {
+            self.clip.begin_overdub(self.frames);
+            self.overdub_written = true;
+            self.can_undo = true;
+        }
+        let delay = self.dub_latency % self.frames;
+        let position = (self.position + self.frames - delay) % self.frames;
+        self.clip.overdub(position, input, self.frames);
+        self.preview.dirty = true;
     }
 
     fn loop_sample(&self) -> f32 {
+        let available = self.available();
+        if self.position >= available {
+            return 0.0;
+        }
         let sample = self.clip.read(self.position);
         let fade = self.fade_frames.min(self.frames / 2);
         let remaining = self.frames - self.position - 1;
@@ -322,5 +424,70 @@ impl Track {
             self.transition_from * fraction + sample * (1.0 - fraction)
         };
         self.last_sample
+    }
+
+    pub fn set_latency(&mut self, frames: usize) {
+        self.latency = frames;
+    }
+
+    pub fn settings(&self) -> TrackSettings {
+        TrackSettings {
+            volume: self.volume,
+            muted: self.muted,
+            playing: self.state == State::Playing,
+        }
+    }
+
+    pub fn is_capturing(&self) -> bool {
+        self.take.is_some() || self.state == State::Overdubbing || self.dub_tail > 0
+    }
+
+    pub fn interrupt(&mut self) {
+        self.stop();
+        self.frames = self.available();
+        self.take = None;
+        self.dub_tail = 0;
+        self.position = 0;
+        self.gain = 0.0;
+        self.preview = Preview::default();
+        self.preview.dirty = true;
+        if self.frames == 0 {
+            self.state = State::Empty;
+        }
+    }
+
+    pub fn copy_samples(&self, offset: usize, output: &mut [f32]) {
+        self.clip.copy(offset, output);
+    }
+
+    pub fn restore(&mut self, saved: &SavedTrack, source_rate: u32, rate: u32, frames: usize) {
+        self.volume = saved.settings.volume;
+        self.muted = saved.settings.muted;
+        if frames == 0 {
+            return;
+        }
+        let source = &saved.samples;
+        if source_rate == rate {
+            for (index, &sample) in source.iter().enumerate() {
+                self.clip.record(index, sample);
+            }
+        } else {
+            let step = source.len() as f64 / frames as f64;
+            for index in 0..frames {
+                let position = index as f64 * step;
+                let left = position as usize;
+                let right = (left + 1) % source.len();
+                let sample =
+                    source[left] + (source[right] - source[left]) * position.fract() as f32;
+                self.clip.record(index, sample);
+            }
+        }
+        self.frames = frames;
+        self.preview.dirty = true;
+        self.state = if saved.settings.playing {
+            State::Playing
+        } else {
+            State::Stopped
+        };
     }
 }

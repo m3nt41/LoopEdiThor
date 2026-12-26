@@ -22,15 +22,19 @@ Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelv
 
 ## Probar el audio
 
-1. Selecciona el micrófono y los auriculares predeterminados en Windows antes de abrir la aplicación. Habla y comprueba que el medidor **Entrada** responde. **Escuchar entrada** empieza desactivado. Actívalo con auriculares si quieres oír el micrófono directamente.
+1. Elige los dispositivos en **CFG** o pulsa las etiquetas de entrada y salida del pie. El valor inicial usa los predeterminados de Windows. Habla y comprueba que el medidor **Entrada** responde. La monitorización **Escuchar entrada** empieza desactivada.
 2. Pulsa **REC** o el botón circular de la pista 1. Cuando el motor arranca la toma, se enciende el botón y aparece **GRABANDO** con la duración real. Vuelve a pulsarlo para cerrar el loop. Comprueba que se repite sin un clic marcado y que el anillo vuelve al inicio en cada vuelta.
 3. Pulsa **OVERDUB** (o **DUB** en la vista compacta), graba otro sonido y vuelve a pulsarlo para cerrar la capa. Pulsa **UNDO** y comprueba que se recuperan el sonido y la forma de onda anteriores.
 4. Graba en las otras pistas mientras la primera sigue sonando. Prueba **VOL**, **MUTE**, **STOP** y **PLAY**. Los controles de transporte de arriba actúan sobre todas las pistas.
-5. Si Windows no abre un dispositivo, revisa el dispositivo predeterminado y los permisos de micrófono para aplicaciones de escritorio. Pulsa **Reintentar audio** cuando aparezca el error.
+5. Si se pierde un dispositivo, **Reintentar audio** recupera las muestras capturadas hasta la interrupción. También puedes aplicar otra entrada o salida desde **CFG**. Para abrir un micrófono en Windows, revisa los permisos de micrófono para aplicaciones de escritorio.
 
 Los potenciómetros de entrada y salida se ajustan arrastrando. El doble clic restablece su valor inicial. En el pie, **Est.** muestra la latencia estimada de salida y **Motor** muestra el tiempo de renderizado como porcentaje de la duración de un bloque de audio.
 
-Los loops son mono y viven en memoria. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Cerrar la aplicación o reiniciar el motor descarta los loops. Guardar y abrir sesiones corresponde a la etapa 4.
+Los loops son mono. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Guarda la sesión antes de salir para conservar las tomas.
+
+En **CFG** puedes seleccionar el búfer cuando los dispositivos admiten el tamaño elegido. **Automático** usa el tamaño predeterminado de CPAL. La **compensación de grabación** va de 0 a 250 ms y alinea la captura inicial y los overdubs cuando tu entrada llega retrasada. La cantidad se ajusta por dispositivo y se aplica a la próxima toma. La latencia estimada del pie corresponde solo a la salida.
+
+LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el controlador devuelve parte de la salida a esa entrada, la grabación también la contiene.
 
 ## Tempo y efectos
 
@@ -40,6 +44,15 @@ Los loops son mono y viven en memoria. El límite es de 60 segundos por pista a 
 - **REV**, **DLY** y **LPF** encienden la reverb, el delay y el filtro paso bajo. Los potenciómetros ajustan la cantidad de reverb y delay y la frecuencia del filtro. El delay usa una negra al sincronizarse, o 375 ms en modo libre (en **CFG**).
 - El BPM cambia el reloj, el metrónomo y el delay sincronizado. Los loops ya grabados conservan su duración original.
 
+Puedes comprobar el pulso sin grabar una toma. Activa **Metrónomo**, cambia entre 3/4 y 4/4 y comprueba el acento y el indicador del primer tiempo. `cargo test --locked` comprueba también los límites de compás, el overdub, la compensación, los efectos y el intercambio de sesiones con señales controladas.
+
+## Sesiones
+
+- El icono de guardar o `Ctrl+S` guarda un archivo `.loopedithor`. Cierra las tomas y cancela las acciones en cola antes de guardar. Puedes guardar mientras se reproducen los loops.
+- El icono de abrir o `Ctrl+O` abre una sesión local. Los loops abiertos quedan detenidos. Pulsa **Reanudar** para escucharlos.
+- El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la cuantización, la compensación, los efectos, las ganancias y el volumen y mute de cada pista. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
+- Si cambia la frecuencia de salida, el motor convierte las muestras conservando la duración siempre que quepan en el límite de la nueva frecuencia. La sesión anterior sigue abierta si falla la apertura de un archivo o de otro dispositivo.
+
 ## Atajos
 
 | Tecla | Acción |
@@ -48,6 +61,8 @@ Los loops son mono y viven en memoria. El límite es de 60 segundos por pista a 
 | `Espacio` | Acción principal de la pista seleccionada |
 | `Q` `W` `E` `R` `T` | Silenciar o activar las pistas 1 a 5 |
 | `Ctrl+Z` | Deshacer la última capa de la pista seleccionada |
+| `Ctrl+S` | Guardar sesión |
+| `Ctrl+O` | Abrir sesión |
 | `Esc` | Detener todos los loops |
 | `F11` | Alternar pantalla completa |
 
