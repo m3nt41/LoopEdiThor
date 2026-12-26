@@ -108,3 +108,7 @@ cargo test --locked
 ```
 
 Con FFmpeg instalado, `cargo test --locked -- --include-ignored` incluye la prueba que exporta y vuelve a decodificar un MP3.
+
+## Roadmap
+
+Las ideas pendientes para la [próxima revisión de diseño](ROADMAP.md) están anotadas para discutirlas antes de implementarlas.
