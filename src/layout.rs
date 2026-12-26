@@ -23,7 +23,9 @@ pub(crate) struct Header {
     pub panel: Rect,
     pub brand: Rect,
     pub session: Rect,
+    pub tempo: Rect,
     pub scope: Rect,
+    pub settings: Rect,
     pub shortcuts: Rect,
     pub fullscreen: Rect,
 }
@@ -38,10 +40,15 @@ pub(crate) struct Channel {
 #[derive(Clone, Copy)]
 pub(crate) struct Transport {
     pub panel: Rect,
-    pub title: Rect,
     pub play: Rect,
     pub stop: Rect,
     pub monitor: Rect,
+    pub metronome: Rect,
+    pub quantize: Rect,
+    pub faster: Rect,
+    pub slower: Rect,
+    pub knobs: [Rect; 3],
+    pub effects: [Rect; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -127,17 +134,21 @@ impl Grid {
     fn header(&self, x: f32, w: f32, h: f32, compact: bool) -> Header {
         let brand_w = if compact { 174.0 } else { 284.0 };
         let center = x + brand_w + 12.0;
-        let right = x + w - 132.0;
+        let button_w = if compact { 34.0 } else { 42.0 };
+        let right = x + w - (button_w + 6.0) * 5.0 - 2.0;
         let y = x;
         let button_y = y + (h - 32.0) / 2.0;
-        let (session, scope) = if compact {
+        let button = |i: f32| self.rect(right + i * (button_w + 6.0), button_y, button_w, 32.0);
+        let (session, tempo, scope) = if compact {
             (
-                self.rect(center, y + 8.0, 164.0, 30.0),
-                self.rect(center + 171.0, y + 8.0, right - center - 181.0, 30.0),
+                self.rect(center, y + 8.0, 128.0, 30.0),
+                self.rect(center + 134.0, y + 8.0, 111.0, 30.0),
+                self.rect(center + 251.0, y + 8.0, right - center - 259.0, 30.0),
             )
         } else {
             (
                 self.rect(center, y + 7.0, 302.0, 30.0),
+                self.rect(center + 310.0, y + 7.0, 145.0, 30.0),
                 self.rect(center, y + 40.0, right - center - 12.0, 29.0),
             )
         };
@@ -145,9 +156,11 @@ impl Grid {
             panel: self.rect(x, y, w, h),
             brand: self.rect(x + 11.0, y + 5.0, brand_w - 11.0, h - 10.0),
             session,
+            tempo,
             scope,
-            shortcuts: self.rect(right, button_y, 85.0, 32.0),
-            fullscreen: self.rect(right + 92.0, button_y, 32.0, 32.0),
+            settings: button(2.0),
+            shortcuts: button(3.0),
+            fullscreen: button(4.0),
         }
     }
 
@@ -173,24 +186,45 @@ impl Grid {
     }
 
     fn transport(&self, x: f32, y: f32, w: f32, h: f32, compact: bool) -> Transport {
-        let (button_w, button_h, monitor_w, gap) = if compact {
-            (85.0, 32.0, 153.0, 6.0)
+        let (h_button, top, bottom, step_w, knob_w) = if compact {
+            (28.0, 4.0, 34.0, 34.0, 30.0)
         } else {
-            (116.0, 43.0, 172.0, 9.0)
+            (36.0, 11.0, 55.0, 45.0, 48.0)
         };
-        let start = x + (w - button_w * 2.0 - monitor_w - 2.0 * gap) / 2.0;
-        let button_y = y + (h - button_h) * 0.73;
+        let gap = 5.0;
+        let fx_w = w * 0.41;
+        let fx_cell = (fx_w - gap * 4.0) / 3.0;
+        let start = x + fx_w + 7.0;
+        let control_w = w - fx_w - 15.0;
+        let toggle_w = (control_w - gap * 2.0) / 3.0;
+        let button_w = (control_w - step_w * 2.0 - gap * 3.0) / 2.0;
+        let upper = |i: f32| self.rect(start + i * (toggle_w + gap), y + top, toggle_w, h_button);
+        let lower = |dx, width| self.rect(start + dx, y + bottom, width, h_button);
         Transport {
             panel: self.rect(x, y, w, h),
-            title: self.rect(start, y + 5.0, button_w * 2.0 + monitor_w + 2.0 * gap, 19.0),
-            play: self.rect(start, button_y, button_w, button_h),
-            stop: self.rect(start + button_w + gap, button_y, button_w, button_h),
-            monitor: self.rect(
-                start + (button_w + gap) * 2.0,
-                button_y,
-                monitor_w,
-                button_h,
-            ),
+            play: lower(0.0, button_w),
+            stop: lower(button_w + gap, button_w),
+            slower: lower(2.0 * (button_w + gap), step_w),
+            faster: lower(2.0 * (button_w + gap) + step_w + gap, step_w),
+            metronome: upper(0.0),
+            quantize: upper(1.0),
+            monitor: upper(2.0),
+            knobs: std::array::from_fn(|i| {
+                self.rect(
+                    x + gap + i as f32 * (fx_cell + gap) + (fx_cell - knob_w) * 0.5,
+                    y + top - 1.0,
+                    knob_w,
+                    knob_w,
+                )
+            }),
+            effects: std::array::from_fn(|i| {
+                self.rect(
+                    x + gap + i as f32 * (fx_cell + gap),
+                    y + if compact { 34.0 } else { 61.0 },
+                    fx_cell,
+                    if compact { 28.0 } else { 34.0 },
+                )
+            }),
         }
     }
 

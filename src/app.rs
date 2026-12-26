@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::{
     audio::{Audio, DeviceInfo, Event, Telemetry},
-    engine::{Action, Command, State, TRACK_COUNT, TrackSnapshot},
+    engine::{Action, Command, EffectsConfig, Pending, State, TRACK_COUNT, Tempo, TrackSnapshot},
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
 };
@@ -29,6 +29,9 @@ pub(crate) struct LoopApp {
     selected: usize,
     session_name: String,
     help_open: bool,
+    settings_open: bool,
+    tempo: Tempo,
+    effects: EffectsConfig,
     history: [f32; 64],
     history_next: usize,
 }
@@ -49,6 +52,9 @@ impl LoopApp {
             selected: 0,
             session_name: "Sin título".into(),
             help_open: false,
+            settings_open: false,
+            tempo: Tempo::default(),
+            effects: EffectsConfig::default(),
             history: [0.0; 64],
             history_next: 0,
         };
@@ -66,7 +72,9 @@ impl LoopApp {
         self.monitor = false;
         self.volumes = [1.0; TRACK_COUNT];
         match Audio::start() {
-            Ok(audio) => {
+            Ok(mut audio) => {
+                let _ = audio.commands.push(Command::Tempo(self.tempo));
+                let _ = audio.commands.push(Command::Effects(self.effects));
                 self.audio = Some(audio);
                 self.state = AudioState::Opening;
             }
@@ -139,7 +147,8 @@ impl LoopApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        let typing = ctx.memory(|memory| memory.has_focus(Id::new(SESSION_NAME_ID)));
+        let typing = ctx.memory(|memory| memory.has_focus(Id::new(SESSION_NAME_ID)))
+            || (self.settings_open && ctx.egui_wants_keyboard_input());
         let shortcuts = ctx.input_mut(|input| {
             let mut shortcuts = Vec::new();
             input.events.retain(|event| {
@@ -232,6 +241,26 @@ impl LoopApp {
             .chain(&self.history[..self.history_next])
             .copied();
         style.scope(p, layout.scope, history);
+        style.recess(p, layout.tempo);
+        let beat = self.telemetry.engine.beat + 1;
+        let marking_time = self.rate() > 0 && (self.tempo.metronome || self.tempo.quantize);
+        let beat_color = if marking_time && self.telemetry.engine.beat_fraction < 0.22 {
+            if beat == 1 { RED } else { GREEN }
+        } else {
+            INK
+        };
+        let tempo = if marking_time {
+            format!("{} BPM · {beat}/{}", self.tempo.bpm, self.tempo.beats)
+        } else {
+            format!("{} BPM · {}/4", self.tempo.bpm, self.tempo.beats)
+        };
+        p.text(
+            layout.tempo.center(),
+            Align2::CENTER_CENTER,
+            tempo,
+            style.mono(13.0),
+            beat_color,
+        );
         ui.interact(
             layout.scope,
             ui.make_persistent_id("master-scope"),
@@ -242,7 +271,7 @@ impl LoopApp {
             ui,
             layout.shortcuts,
             Keycap {
-                label: "ATAJOS",
+                label: "?",
                 hint: "Ver atajos",
                 icon: None,
                 light: None,
@@ -250,6 +279,13 @@ impl LoopApp {
             },
         ) {
             self.help_open = !self.help_open;
+        }
+        if style.button(
+            ui,
+            layout.settings,
+            keycap("CFG", "Configuración", true, self.settings_open),
+        ) {
+            self.settings_open = !self.settings_open;
         }
         if style.button(
             ui,
@@ -279,7 +315,7 @@ impl LoopApp {
             ui,
             layout.input.knob,
             self.input_gain,
-            2.0,
+            (2.0, 1.0),
             ready,
             "Ganancia de entrada",
         ) && self.send(Command::InputGain(value))
@@ -290,7 +326,7 @@ impl LoopApp {
             ui,
             layout.output.knob,
             self.master,
-            1.0,
+            (1.0, 0.8),
             ready,
             "Volumen master",
         ) && self.send(Command::MasterVolume(value))
@@ -298,24 +334,17 @@ impl LoopApp {
             self.master = value;
         }
         let transport = layout.transport;
-        p.text(
-            transport.title.center(),
-            Align2::CENTER_CENTER,
-            "TRANSPORTE",
-            style.mono(13.0),
-            DIM,
-        );
         for (rect, label, hint, icon, command) in [
             (
                 transport.play,
-                "REANUDAR",
+                if style.compact { "PLAY" } else { "REANUDAR" },
                 "Reanudar todas las pistas",
                 Icon::Play,
                 Command::PlayAll,
             ),
             (
                 transport.stop,
-                "DETENER",
+                if style.compact { "STOP" } else { "DETENER" },
                 "Detener todas las pistas (Esc)",
                 Icon::Stop,
                 Command::StopAll,
@@ -339,7 +368,11 @@ impl LoopApp {
             ui,
             transport.monitor,
             Keycap {
-                label: "ESCUCHAR ENTRADA",
+                label: if style.compact {
+                    "MONITOR"
+                } else {
+                    "ESCUCHAR ENTRADA"
+                },
                 hint: "Activar o desactivar la monitorización directa",
                 icon: None,
                 light: self.monitor.then_some(GREEN),
@@ -349,6 +382,141 @@ impl LoopApp {
         {
             self.monitor = !self.monitor;
         }
+        let mut tempo = self.tempo;
+        if style.button(
+            ui,
+            transport.metronome,
+            keycap(
+                if style.compact { "METRO" } else { "METRÓNOMO" },
+                "Metrónomo",
+                ready,
+                tempo.metronome,
+            ),
+        ) {
+            tempo.metronome = !tempo.metronome;
+        }
+        if style.button(
+            ui,
+            transport.quantize,
+            keycap(
+                if style.compact { "CUANT." } else { "CUANTIZAR" },
+                "Cuantizar grabación y overdub al inicio del compás",
+                ready,
+                tempo.quantize,
+            ),
+        ) {
+            tempo.quantize = !tempo.quantize;
+        }
+        if style.button(
+            ui,
+            transport.slower,
+            keycap("−", "Bajar BPM", ready && tempo.bpm > 40, false),
+        ) {
+            tempo.bpm -= 1;
+        }
+        if style.button(
+            ui,
+            transport.faster,
+            keycap("+", "Subir BPM", ready && tempo.bpm < 240, false),
+        ) {
+            tempo.bpm += 1;
+        }
+        self.set_tempo(tempo);
+
+        let mut effects = self.effects;
+        let defaults = EffectsConfig::default();
+        for (index, (label, hint, value, reset, enabled)) in [
+            (
+                "REV",
+                "Cantidad de reverb",
+                &mut effects.reverb,
+                defaults.reverb,
+                &mut effects.reverb_on,
+            ),
+            (
+                "DLY",
+                "Cantidad de delay",
+                &mut effects.delay,
+                defaults.delay,
+                &mut effects.delay_on,
+            ),
+            (
+                "LPF",
+                "Frecuencia del filtro paso bajo",
+                &mut effects.filter,
+                defaults.filter,
+                &mut effects.filter_on,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(next) = style.knob(
+                ui,
+                transport.knobs[index],
+                *value,
+                (1.0, reset),
+                ready,
+                hint,
+            ) {
+                *value = next;
+            }
+            if style.button(
+                ui,
+                transport.effects[index],
+                keycap(
+                    label,
+                    match index {
+                        0 => "Activar reverb",
+                        1 => "Activar delay",
+                        _ => "Activar filtro paso bajo",
+                    },
+                    ready,
+                    *enabled,
+                ),
+            ) {
+                *enabled = !*enabled;
+            }
+        }
+        self.set_effects(effects);
+    }
+
+    fn set_tempo(&mut self, tempo: Tempo) {
+        if self.tempo != tempo && self.send(Command::Tempo(tempo)) {
+            self.tempo = tempo;
+        }
+    }
+
+    fn set_effects(&mut self, effects: EffectsConfig) {
+        if self.effects != effects && self.send(Command::Effects(effects)) {
+            self.effects = effects;
+        }
+    }
+
+    fn settings(&mut self, ctx: &egui::Context) {
+        let mut tempo = self.tempo;
+        let mut effects = self.effects;
+        egui::Window::new("Configuración")
+            .open(&mut self.settings_open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut tempo.bpm)
+                            .range(40..=240)
+                            .suffix(" BPM"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut tempo.beats)
+                            .range(2..=7)
+                            .suffix("/4"),
+                    );
+                });
+                ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
+            });
+        self.set_tempo(tempo);
+        self.set_effects(effects);
     }
 
     fn track(&mut self, ui: &Ui, style: Style, layout: Track, index: usize) {
@@ -382,14 +550,26 @@ impl LoopApp {
             style.mono(if style.compact { 21.0 } else { 29.0 }),
             color,
         );
-        let state = state_label(track.state);
+        let pending = self.telemetry.engine.pending[index];
+        let state = match pending {
+            Pending::None => state_label(track.state),
+            Pending::Record => "REC EN COLA",
+            Pending::Close => "CIERRE EN COLA",
+            Pending::Overdub => "DUB EN COLA",
+        };
         let badge = layout.header.shrink2(vec2(6.0, 4.0) * style.scale);
         p.text(
             badge.right_center(),
             Align2::RIGHT_CENTER,
             state,
             style.mono(if style.compact { 11.0 } else { 15.0 }),
-            if recording || dubbing { RED } else { DIM },
+            if pending != Pending::None {
+                COLORS[4]
+            } else if recording || dubbing {
+                RED
+            } else {
+                DIM
+            },
         );
 
         let progress = loop_progress(track);
@@ -456,7 +636,7 @@ impl LoopApp {
                     hint: "Detener esta pista",
                     icon: None,
                     light: None,
-                    enabled: ready && (playing || recording),
+                    enabled: ready && (playing || recording || pending != Pending::None),
                 },
                 Action::Stop,
             ),
@@ -649,6 +829,19 @@ impl eframe::App for LoopApp {
                     }
                 });
         }
+        if self.settings_open {
+            self.settings(ui.ctx());
+        }
+    }
+}
+
+fn keycap<'a>(label: &'a str, hint: &'a str, enabled: bool, active: bool) -> Keycap<'a> {
+    Keycap {
+        label,
+        hint,
+        icon: None,
+        light: active.then_some(GREEN),
+        enabled,
     }
 }
 

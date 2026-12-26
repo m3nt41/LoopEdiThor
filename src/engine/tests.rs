@@ -1,4 +1,4 @@
-use super::{Action, Command, Engine, State, TRACK_COUNT, recording_limit};
+use super::{Action, Command, Engine, Pending, State, TRACK_COUNT, Tempo, recording_limit};
 
 fn command(engine: &mut Engine, index: usize, action: Action) {
     engine.apply(Command::Track(index, action));
@@ -112,6 +112,66 @@ fn recording_another_track_captures_only_input_during_playback() {
         .take(input_samples.len() * 2)
     {
         assert_eq!(engine.render(None), input);
+    }
+}
+
+#[test]
+fn quantized_first_take_starts_and_closes_on_bar_samples() {
+    let mut engine = unity_engine(1_000);
+    engine.apply(Command::Tempo(Tempo {
+        quantize: true,
+        ..Tempo::default()
+    }));
+    engine.render(None);
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().pending[0], Pending::Record);
+    for _ in 1..2_000 {
+        engine.render(Some(0.2));
+    }
+    assert_eq!(engine.snapshot().tracks[0].state, State::Empty);
+    engine.render(Some(0.2));
+    assert_eq!(engine.snapshot().tracks[0].frames, 1);
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().pending[0], Pending::Close);
+    for _ in 2_001..4_000 {
+        engine.render(Some(0.2));
+    }
+    near(engine.render(None), 0.04);
+    let track = engine.snapshot().tracks[0];
+    assert_eq!(track.state, State::Playing);
+    assert_eq!(track.frames, 2_000);
+    assert_eq!(track.position, 1);
+}
+
+#[test]
+fn transport_stop_cancels_queued_capture_and_click_is_not_recorded() {
+    let mut engine = unity_engine(48_000);
+    engine.apply(Command::Tempo(Tempo {
+        metronome: true,
+        quantize: true,
+        ..Tempo::default()
+    }));
+    engine.render(None);
+    command(&mut engine, 0, Action::Main);
+    engine.apply(Command::StopAll);
+    assert_eq!(engine.snapshot().pending[0], Pending::None);
+    engine.apply(Command::Tempo(Tempo {
+        metronome: true,
+        ..Tempo::default()
+    }));
+    command(&mut engine, 0, Action::Main);
+    let mut peak: f32 = 0.0;
+    for _ in 0..512 {
+        peak = peak.max(engine.render(Some(0.0)).abs());
+    }
+    assert!(peak > 0.1);
+    command(&mut engine, 0, Action::Main);
+    engine.apply(Command::Tempo(Tempo::default()));
+    for _ in 0..1_100 {
+        engine.render(None);
+    }
+    for _ in 0..512 {
+        assert_eq!(engine.render(None), 0.0);
     }
 }
 

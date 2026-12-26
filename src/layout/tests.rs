@@ -58,22 +58,28 @@ fn check(layout: &Layout, available: Rect) {
         &[
             header.brand,
             header.session,
+            header.tempo,
             header.scope,
+            header.settings,
             header.shortcuts,
             header.fullscreen,
         ],
     );
     within(input.panel, &[input.knob, input.meter]);
     within(output.panel, &[output.knob, output.meter]);
-    within(
-        transport.panel,
-        &[
-            transport.title,
-            transport.play,
-            transport.stop,
-            transport.monitor,
-        ],
-    );
+    let sliders_and_buttons = [
+        transport.play,
+        transport.stop,
+        transport.monitor,
+        transport.metronome,
+        transport.quantize,
+        transport.slower,
+        transport.faster,
+    ];
+    let mut transport_controls = sliders_and_buttons.to_vec();
+    transport_controls.extend(transport.knobs);
+    transport_controls.extend(transport.effects);
+    within(transport.panel, &transport_controls);
     within(
         footer.panel,
         &[
@@ -90,12 +96,12 @@ fn check(layout: &Layout, available: Rect) {
     );
     let mut buttons = vec![
         header.shortcuts,
+        header.settings,
         header.fullscreen,
-        transport.play,
-        transport.stop,
-        transport.monitor,
         footer.retry,
     ];
+    buttons.extend(sliders_and_buttons);
+    buttons.extend(transport.effects);
     for track in &tracks {
         let mut items = vec![track.header, track.wave, track.volume, track.pad];
         items.extend(track.primary);

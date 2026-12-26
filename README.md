@@ -1,6 +1,6 @@
 # LoopEdiThor by m3nt41
 
-Estación de loops de escritorio para Windows. La etapa 2 incluye la interfaz de cinco pistas con potenciómetros, formas de onda del audio grabado y anillos de progreso.
+Estación de loops de escritorio para Windows con cinco pistas, formas de onda reales, sincronización al compás y efectos master.
 
 ## Compilar y ejecutar
 
@@ -30,7 +30,15 @@ Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelv
 
 Los potenciómetros de entrada y salida se ajustan arrastrando. El doble clic restablece su valor inicial. En el pie, **Est.** muestra la latencia estimada de salida y **Motor** muestra el tiempo de renderizado como porcentaje de la duración de un bloque de audio.
 
-Los loops son mono y viven en memoria. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Cerrar la aplicación o reiniciar el motor descarta los loops. El metrónomo, la cuantización y los efectos corresponden a la etapa 3. Guardar y abrir sesiones corresponde a la etapa 4.
+Los loops son mono y viven en memoria. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Cerrar la aplicación o reiniciar el motor descarta los loops. Guardar y abrir sesiones corresponde a la etapa 4.
+
+## Tempo y efectos
+
+- Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 7/4.
+- Activa **Metrónomo** para oír el pulso y su primer tiempo acentuado. El indicador de la cabecera muestra el tiempo actual.
+- Con **Cuantizar** activo, el inicio y el cierre de la grabación y del overdub se ejecutan en el siguiente primer tiempo. La pista muestra la acción en cola. Repite la acción para cancelarla. **Esc** cancela las acciones en cola y detiene las pistas.
+- **REV**, **DLY** y **LPF** encienden la reverb, el delay y el filtro paso bajo. Los potenciómetros ajustan la cantidad de reverb y delay y la frecuencia del filtro. El delay usa una negra al sincronizarse, o 375 ms en modo libre (en **CFG**).
+- El BPM cambia el reloj, el metrónomo y el delay sincronizado. Los loops ya grabados conservan su duración original.
 
 ## Atajos
 

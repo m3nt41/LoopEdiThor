@@ -134,6 +134,10 @@ pub(super) struct Track {
 }
 
 impl Track {
+    pub fn state(&self) -> State {
+        self.state
+    }
+
     pub fn new(max_frames: usize, fade_frames: usize) -> Self {
         Self {
             clip: Clip::new(max_frames),

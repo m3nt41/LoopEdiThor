@@ -183,7 +183,7 @@ impl Style {
         ui: &Ui,
         rect: Rect,
         value: f32,
-        range: f32,
+        (range, default): (f32, f32),
         enabled: bool,
         label: &str,
     ) -> Option<f32> {
@@ -196,7 +196,7 @@ impl Style {
         );
         let delta = response.drag_delta();
         let next = if enabled && response.double_clicked() {
-            Some(if range > 1.0 { 1.0 } else { 0.8 })
+            Some(default)
         } else if enabled && response.dragged() && delta != Vec2::ZERO {
             Some((value + (delta.x - delta.y) / (108.0 * self.scale) * range).clamp(0.0, range))
         } else {
