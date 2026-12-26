@@ -38,7 +38,7 @@ LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el
 
 ## Tempo y efectos
 
-- Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 7/4.
+- Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 8/4. Para una frase de ocho pulsos con acento cada cuatro, elige 4/4 y una duración de 2 compases.
 - Activa **Metrónomo** para oír el pulso y su primer tiempo acentuado mientras grabas o reproduces las pistas. Ajusta **Volumen del metrónomo** en **CFG** y mantenlo al nivel que necesites para oírlo sobre los loops. El clic se envía a la salida master y queda fuera del audio guardado por el motor en cada pista. El indicador de la cabecera muestra el tiempo actual.
 - Activa **Cuantizar** y elige **1, 2, 4 u 8 compases** en **CFG**. **REC** empieza inmediatamente y termina solo. El tiempo restante y el anillo muestran el avance de la toma. Para overdub, la duración es una vuelta de la pista. **STOP** permite terminar antes.
 - Si ya suena un loop, sirve de referencia para las nuevas tomas. La fase se guarda con cada pista sincronizada, así que puedes detenerla y reanudarla en el punto correspondiente del ciclo.

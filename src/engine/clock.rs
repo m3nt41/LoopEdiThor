@@ -18,6 +18,7 @@ fn default_record_bars() -> u8 {
     1
 }
 
+pub(crate) const BEATS_PER_BAR: std::ops::RangeInclusive<u8> = 2..=8;
 pub(crate) const RECORD_LENGTHS: [u8; 5] = [0, 1, 2, 4, 8];
 
 impl Default for Tempo {
@@ -37,7 +38,9 @@ impl Tempo {
     pub fn normalized(self) -> Self {
         Self {
             bpm: self.bpm.clamp(40, 240),
-            beats: self.beats.clamp(2, 7),
+            beats: self
+                .beats
+                .clamp(*BEATS_PER_BAR.start(), *BEATS_PER_BAR.end()),
             metronome_level: self.metronome_level.min(100),
             record_bars: if RECORD_LENGTHS.contains(&self.record_bars) {
                 self.record_bars

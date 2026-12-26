@@ -407,6 +407,29 @@ fn synchronized_overdub_starts_now_and_captures_one_pass_including_its_tail() {
 }
 
 #[test]
+fn synchronized_recording_closes_after_eight_beats() {
+    for (beats, record_bars) in [(8, 1), (4, 2)] {
+        let mut engine = unity_engine(1_000);
+        engine.apply(Command::Tempo(Tempo {
+            beats,
+            record_bars,
+            quantize: true,
+            ..Tempo::default()
+        }));
+        command(&mut engine, 0, Action::Record);
+        assert_eq!(engine.snapshot().tracks[0].timed, Some((0, 4_000)));
+
+        for _ in 0..3_999 {
+            engine.render(Some(0.2));
+        }
+        assert_eq!(engine.snapshot().tracks[0].state, State::Recording);
+        engine.render(Some(0.2));
+        assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
+        assert_eq!(engine.recover().tracks[0].samples.len(), 4_000);
+    }
+}
+
+#[test]
 fn fixed_length_above_capacity_leaves_the_track_empty() {
     let mut engine = unity_engine(1_000);
     engine.apply(Command::Tempo(Tempo {

@@ -5,7 +5,7 @@ mod waveform;
 
 use crate::session::{MAX_COMPENSATION_MS, MixSettings, Session};
 use clock::Clock;
-pub(crate) use clock::{RECORD_LENGTHS, Tempo};
+pub(crate) use clock::{BEATS_PER_BAR, RECORD_LENGTHS, Tempo};
 use effects::Effects;
 pub(crate) use effects::EffectsConfig;
 use track::Track;

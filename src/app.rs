@@ -11,8 +11,8 @@ use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 use crate::{
     audio::{Audio, Catalog, Choice, DeviceInfo, Options, Telemetry},
     engine::{
-        Action, Command, EffectsConfig, Pending, RECORD_LENGTHS, State, TRACK_COUNT, Tempo,
-        TrackSnapshot,
+        Action, BEATS_PER_BAR, Command, EffectsConfig, Pending, RECORD_LENGTHS, State, TRACK_COUNT,
+        Tempo, TrackSnapshot,
     },
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
@@ -526,7 +526,7 @@ impl LoopApp {
                         );
                         ui.add(
                             egui::DragValue::new(&mut tempo.beats)
-                                .range(2..=7)
+                                .range(BEATS_PER_BAR)
                                 .suffix("/4"),
                         );
                     });
