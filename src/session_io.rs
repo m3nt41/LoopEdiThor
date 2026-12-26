@@ -7,12 +7,24 @@ use std::{
     thread,
 };
 
-use crate::session::{EXTENSION, Session};
+use crate::{
+    audio::MasterTake,
+    mp3,
+    session::{EXTENSION, Session},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mp3Source {
+    Mix,
+    Master,
+}
 
 pub(crate) enum Event {
     SavePath(PathBuf),
     Saved(PathBuf),
     Loaded(PathBuf, Arc<Session>),
+    Mp3Path(PathBuf, Mp3Source),
+    Mp3Saved(Mp3Source),
     Cancelled,
     Error(String),
 }
@@ -20,32 +32,50 @@ pub(crate) enum Event {
 pub(crate) fn save_path(name: String) -> Receiver<Event> {
     #[cfg(windows)]
     return run(move || {
-        let name: String = name
-            .chars()
-            .map(|ch| {
-                if "\\/:*?\"<>|".contains(ch) || ch.is_control() {
-                    '_'
-                } else {
-                    ch
-                }
-            })
-            .collect();
-        let chosen = dialog()
-            .set_file_name(format!(
-                "{}.{}",
-                name.trim().trim_end_matches('.'),
-                EXTENSION
-            ))
-            .save_file();
-        chosen.map_or(Event::Cancelled, |path| {
-            Event::SavePath(with_extension(path))
-        })
+        choose_save_path(dialog(), &name, EXTENSION).map_or(Event::Cancelled, Event::SavePath)
     });
     #[cfg(not(windows))]
     {
         let _ = name;
         run(|| Event::Error("El diálogo nativo de sesiones está disponible en Windows.".into()))
     }
+}
+
+pub(crate) fn mp3_path(name: String, source: Mp3Source) -> Receiver<Event> {
+    #[cfg(windows)]
+    return run(move || {
+        let dialog = rfd::FileDialog::new().add_filter("Audio MP3", &["mp3"]);
+        match choose_save_path(dialog, &name, "mp3") {
+            Some(path)
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) =>
+            {
+                Event::Mp3Path(path, source)
+            }
+            Some(_) => Event::Error("Elige un nombre con extensión .mp3.".into()),
+            None => Event::Cancelled,
+        }
+    });
+    #[cfg(not(windows))]
+    {
+        let _ = (name, source);
+        run(|| Event::Error("El diálogo nativo de exportación está disponible en Windows.".into()))
+    }
+}
+
+pub(crate) fn export_mix(path: PathBuf, session: Arc<Session>) -> Receiver<Event> {
+    run(move || match mp3::mix(&path, &session) {
+        Ok(()) => Event::Mp3Saved(Mp3Source::Mix),
+        Err(error) => Event::Error(format!("No se pudo exportar la mezcla. {error}")),
+    })
+}
+
+pub(crate) fn export_master(path: PathBuf, take: Arc<MasterTake>) -> Receiver<Event> {
+    run(move || match mp3::master(&path, &take) {
+        Ok(()) => Event::Mp3Saved(Mp3Source::Master),
+        Err(error) => Event::Error(format!("No se pudo exportar la grabación general. {error}")),
+    })
 }
 
 pub(crate) fn open() -> Receiver<Event> {
@@ -96,9 +126,21 @@ fn dialog() -> rfd::FileDialog {
 }
 
 #[cfg(windows)]
-fn with_extension(mut path: PathBuf) -> PathBuf {
+fn choose_save_path(dialog: rfd::FileDialog, name: &str, extension: &str) -> Option<PathBuf> {
+    let name: String = name
+        .chars()
+        .map(|ch| {
+            if "\\/:*?\"<>|".contains(ch) || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let suggested = format!("{}.{}", name.trim().trim_end_matches('.'), extension);
+    let mut path = dialog.set_file_name(suggested).save_file()?;
     if path.extension().is_none() {
-        path.set_extension(EXTENSION);
+        path.set_extension(extension);
     }
-    path
+    Some(path)
 }

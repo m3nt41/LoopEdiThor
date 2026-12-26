@@ -199,6 +199,31 @@ fn mixes_five_independent_tracks_with_volume_mute_and_transport() {
 }
 
 #[test]
+fn solo_is_exclusive_and_preserves_other_playheads_and_mutes() {
+    let mut engine = unity_engine(100);
+    record(&mut engine, 0, 8, 0.125);
+    command(&mut engine, 0, Action::Stop);
+    record(&mut engine, 1, 10, 0.25);
+    command(&mut engine, 1, Action::Stop);
+    engine.apply(Command::PlayAll);
+    near(engine.render(None), 0.375);
+
+    engine.apply(Command::Solo(1));
+    near(engine.render(None), 0.25);
+    assert_eq!(engine.snapshot().tracks[0].position, 2);
+    engine.apply(Command::Solo(0));
+    near(engine.render(None), 0.125);
+    command(&mut engine, 1, Action::ToggleMute);
+    engine.apply(Command::Solo(0));
+    near(engine.render(None), 0.125);
+    assert!(engine.snapshot().tracks[1].muted);
+
+    engine.apply(Command::Solo(0));
+    command(&mut engine, 0, Action::Clear);
+    assert!(engine.snapshot().solo.is_none());
+}
+
+#[test]
 fn recording_another_track_captures_only_input_during_playback() {
     let mut engine = unity_engine(100);
     let loop_samples = [0.15, -0.23, 0.38, -0.25, 0.05, 0.15];

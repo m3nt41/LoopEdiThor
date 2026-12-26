@@ -27,6 +27,7 @@ pub(crate) struct Header {
     pub scope: Rect,
     pub save: Rect,
     pub open: Rect,
+    pub mp3: Rect,
     pub settings: Rect,
     pub shortcuts: Rect,
     pub fullscreen: Rect,
@@ -45,6 +46,7 @@ pub(crate) struct Transport {
     pub play: Rect,
     pub stop: Rect,
     pub monitor: Rect,
+    pub record_mix: Rect,
     pub metronome: Rect,
     pub quantize: Rect,
     pub faster: Rect,
@@ -62,6 +64,7 @@ pub(crate) struct Track {
     pub primary: [Rect; 3],
     pub secondary: [Rect; 4],
     pub pad: Rect,
+    pub solo: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -137,7 +140,7 @@ impl Grid {
         let brand_w = if compact { 174.0 } else { 284.0 };
         let center = x + brand_w + 12.0;
         let button_w = if compact { 34.0 } else { 42.0 };
-        let right = x + w - (button_w + 6.0) * 5.0 - 2.0;
+        let right = x + w - (button_w + 6.0) * 6.0 - 2.0;
         let y = x;
         let button_y = y + (h - 32.0) / 2.0;
         let button = |i: f32| self.rect(right + i * (button_w + 6.0), button_y, button_w, 32.0);
@@ -162,9 +165,10 @@ impl Grid {
             scope,
             save: button(0.0),
             open: button(1.0),
-            settings: button(2.0),
-            shortcuts: button(3.0),
-            fullscreen: button(4.0),
+            mp3: button(2.0),
+            settings: button(3.0),
+            shortcuts: button(4.0),
+            fullscreen: button(5.0),
         }
     }
 
@@ -200,7 +204,7 @@ impl Grid {
         let fx_cell = (fx_w - gap * 4.0) / 3.0;
         let start = x + fx_w + 7.0;
         let control_w = w - fx_w - 15.0;
-        let toggle_w = (control_w - gap * 2.0) / 3.0;
+        let toggle_w = (control_w - gap * 3.0) / 4.0;
         let button_w = (control_w - step_w * 2.0 - gap * 3.0) / 2.0;
         let upper = |i: f32| self.rect(start + i * (toggle_w + gap), y + top, toggle_w, h_button);
         let lower = |dx, width| self.rect(start + dx, y + bottom, width, h_button);
@@ -213,6 +217,7 @@ impl Grid {
             metronome: upper(0.0),
             quantize: upper(1.0),
             monitor: upper(2.0),
+            record_mix: upper(3.0),
             knobs: std::array::from_fn(|i| {
                 self.rect(
                     x + gap + i as f32 * (fx_cell + gap) + (fx_cell - knob_w) * 0.5,
@@ -277,6 +282,12 @@ impl Grid {
             primary: std::array::from_fn(|index| cell(index, 3, primary)),
             secondary: std::array::from_fn(|index| cell(index, 4, secondary)),
             pad: self.rect(x + (w - diameter) / 2.0, y + pad_y, diameter, diameter),
+            solo: self.rect(
+                x + w - pad - 42.0,
+                y + pad_y + (diameter - 30.0) / 2.0,
+                42.0,
+                30.0,
+            ),
         }
     }
 

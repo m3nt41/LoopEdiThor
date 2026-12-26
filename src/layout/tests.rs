@@ -62,6 +62,7 @@ fn check(layout: &Layout, available: Rect) {
             header.scope,
             header.save,
             header.open,
+            header.mp3,
             header.settings,
             header.shortcuts,
             header.fullscreen,
@@ -73,6 +74,7 @@ fn check(layout: &Layout, available: Rect) {
         transport.play,
         transport.stop,
         transport.monitor,
+        transport.record_mix,
         transport.metronome,
         transport.quantize,
         transport.slower,
@@ -101,20 +103,27 @@ fn check(layout: &Layout, available: Rect) {
         header.settings,
         header.save,
         header.open,
+        header.mp3,
         header.fullscreen,
         footer.retry,
     ];
     buttons.extend(sliders_and_buttons);
     buttons.extend(transport.effects);
     for track in &tracks {
-        let mut items = vec![track.header, track.wave, track.volume, track.pad];
+        let mut items = vec![
+            track.header,
+            track.wave,
+            track.volume,
+            track.pad,
+            track.solo,
+        ];
         items.extend(track.primary);
         items.extend(track.secondary);
         within(track.panel, &items);
         assert_eq!(track.panel.top(), tracks[0].panel.top());
         buttons.extend(track.primary);
         buttons.extend(track.secondary);
-        buttons.extend([track.pad, track.header]);
+        buttons.extend([track.pad, track.header, track.solo]);
     }
     for button in buttons {
         assert!(

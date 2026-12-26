@@ -1,6 +1,7 @@
 mod capture;
 mod devices;
 mod latency;
+mod master;
 
 use std::{
     sync::{
@@ -24,6 +25,7 @@ use crate::session::Session;
 use capture::{Capture, InputSample};
 pub(crate) use devices::{Catalog, Choice, Options};
 use latency::{RecordingLatency, relative_ns};
+pub(crate) use master::MasterTake;
 
 const INPUT_FAILED: u8 = 1;
 const OUTPUT_FAILED: u8 = 2;
@@ -55,6 +57,7 @@ pub(crate) struct Telemetry {
     pub output_latency_ms: Option<f32>,
     pub recording_latency_ms: Option<f32>,
     pub render_load: Option<f32>,
+    pub master_frames: usize,
 }
 
 pub(crate) struct Audio {
@@ -63,6 +66,9 @@ pub(crate) struct Audio {
     pub events: Receiver<Event>,
     pub requests: Producer<Session>,
     pub exports: Consumer<Export>,
+    pub master_requests: Producer<MasterTake>,
+    pub master_results: Consumer<MasterTake>,
+    pub stop_master: Arc<AtomicBool>,
     _shutdown: Sender<()>,
 }
 
@@ -72,6 +78,10 @@ impl Audio {
         let (snapshot_tx, snapshots) = RingBuffer::new(8);
         let (requests, request_rx) = RingBuffer::new(1);
         let (export_tx, exports) = RingBuffer::new(1);
+        let (master_requests, master_rx) = RingBuffer::new(1);
+        let (master_tx, master_results) = RingBuffer::new(1);
+        let stop_master = Arc::new(AtomicBool::new(false));
+        let master_stop = Arc::clone(&stop_master);
         let (return_tx, returned) = RingBuffer::new(1);
         let (event_tx, events) = mpsc::channel();
         let (shutdown, shutdown_rx) = mpsc::channel();
@@ -84,6 +94,9 @@ impl Audio {
                     requests: request_rx,
                     exports: export_tx,
                     return_engine: return_tx,
+                    master_rx,
+                    master_tx,
+                    master_stop,
                 };
                 run_devices(pipes, options, initial, event_tx, shutdown_rx, returned);
             })
@@ -94,6 +107,9 @@ impl Audio {
             events,
             requests,
             exports,
+            master_requests,
+            master_results,
+            stop_master,
             _shutdown: shutdown,
         })
     }
@@ -105,6 +121,9 @@ struct Pipes {
     requests: Consumer<Session>,
     exports: Producer<Export>,
     return_engine: Producer<Box<Engine>>,
+    master_rx: Consumer<MasterTake>,
+    master_tx: Producer<MasterTake>,
+    master_stop: Arc<AtomicBool>,
 }
 
 fn run_devices(
@@ -236,6 +255,7 @@ fn open_devices(
             engine: Some(engine),
             pipes,
             export: None,
+            master: None,
             output_rate,
             frames_since_snapshot: 0,
             render_load: 0.0,
@@ -312,6 +332,7 @@ struct Render {
     engine: Option<Box<Engine>>,
     pipes: Pipes,
     export: Option<ExportProgress>,
+    master: Option<MasterTake>,
     output_rate: u32,
     frames_since_snapshot: usize,
     render_load: f32,
@@ -358,6 +379,7 @@ impl Drop for Render {
         if let Some(engine) = self.engine.take() {
             let _ = self.pipes.return_engine.push(engine);
         }
+        self.publish_master();
     }
 }
 
@@ -388,6 +410,14 @@ fn build_output<T: SizedSample + FromSample<f32>>(
 }
 
 impl Render {
+    fn publish_master(&mut self) {
+        if let Some(take) = self.master.take()
+            && let Err(rtrb::PushError::Full(take)) = self.pipes.master_tx.push(take)
+        {
+            self.master = Some(take);
+        }
+    }
+
     fn output<T: Sample + FromSample<f32>>(
         &mut self,
         data: &mut [T],
@@ -433,8 +463,23 @@ impl Render {
                 });
             }
         }
+        if self.master.is_none()
+            && let Ok(mut take) = self.pipes.master_rx.pop()
+        {
+            take.start(engine.compensation_frames());
+            self.master = Some(take);
+        }
+        if let Some(take) = &mut self.master
+            && self.pipes.master_stop.load(Ordering::Relaxed)
+        {
+            take.stop();
+        }
         for frame in data.chunks_mut(channels) {
-            frame.fill(T::from_sample(engine.render(self.capture.next())));
+            let rendered = engine.render_frame(self.capture.next());
+            if let Some(take) = &mut self.master {
+                take.record(&rendered);
+            }
+            frame.fill(T::from_sample(rendered.output));
         }
         engine.update_waveforms(frames);
         if let Some(progress) = &mut self.export {
@@ -459,8 +504,12 @@ impl Render {
                 output_latency_ms: output_delay.map(|duration| duration.as_secs_f32() * 1_000.0),
                 recording_latency_ms: self.recording_latency.milliseconds(),
                 render_load: Some(self.render_load),
+                master_frames: self.master.as_ref().map_or(0, |take| take.samples().len()),
             });
             self.frames_since_snapshot = 0;
+        }
+        if self.master.as_ref().is_some_and(MasterTake::done) {
+            self.publish_master();
         }
     }
 }

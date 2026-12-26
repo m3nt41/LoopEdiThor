@@ -349,7 +349,7 @@ impl Track {
         }
     }
 
-    pub fn render(&mut self, input: Option<f32>) -> f32 {
+    pub fn render(&mut self, input: Option<f32>, audible: bool) -> f32 {
         if self.state == State::Recording {
             self.frames += 1;
             self.capture(input);
@@ -366,7 +366,7 @@ impl Track {
         self.capture(input);
 
         let running = matches!(self.state, State::Playing | State::Overdubbing);
-        let target = if running && !self.muted {
+        let target = if running && !self.muted && audible {
             self.volume
         } else {
             0.0

@@ -2,17 +2,18 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
+        atomic::Ordering,
         mpsc::{self, TryRecvError},
     },
     thread,
 };
 
-use super::{AudioState, ExportGoal, LoopApp, StartingAudio};
+use super::{AudioState, ExportGoal, LoopApp, MasterStatus, StartingAudio};
 use crate::{
-    audio::{Audio, Catalog, Event, Options, Telemetry},
+    audio::{Audio, Catalog, Event, MasterTake, Options, Telemetry},
     engine::{Command, Pending, State},
     session::Session,
-    session_io::{self, Event as FileEvent},
+    session_io::{self, Event as FileEvent, Mp3Source},
 };
 
 impl LoopApp {
@@ -140,11 +141,20 @@ impl LoopApp {
                 }
             }
         }
+        if let Ok(take) = audio.master_results.pop() {
+            self.master_status = MasterStatus::Idle;
+            if !take.samples().is_empty() {
+                self.master_take = Some(Arc::new(take));
+                self.master_exported = false;
+                self.notice = Some("Grabación lista para exportar en MP3.".into());
+            }
+        }
         if matches!(self.state, AudioState::Failed(_)) {
             self.telemetry = Telemetry::default();
             self.history.fill(0.0);
             self.audio = None;
             self.export_goal = None;
+            self.master_status = MasterStatus::Idle;
             return;
         }
 
@@ -167,6 +177,7 @@ impl LoopApp {
                 let session = Arc::new(export.session);
                 match goal {
                     ExportGoal::Save(path) => self.io = Some(session_io::save(path, session)),
+                    ExportGoal::Mp3(path) => self.io = Some(session_io::export_mix(path, session)),
                     ExportGoal::ChangeDevices(options) => {
                         self.start_audio(options, Some(session), None)
                     }
@@ -227,7 +238,7 @@ impl LoopApp {
     }
 
     pub(super) fn open_session(&mut self) {
-        if self.busy() {
+        if self.busy() || self.master_status != MasterStatus::Idle {
             return;
         }
         self.confirm_open = self
@@ -242,6 +253,53 @@ impl LoopApp {
         if !self.confirm_open {
             self.io = Some(session_io::open());
         }
+    }
+
+    pub(super) fn toggle_master(&mut self) {
+        match self.master_status {
+            MasterStatus::Idle if self.master_take.is_some() && !self.master_exported => {
+                self.confirm_replace_master = true;
+            }
+            MasterStatus::Idle => self.start_master(),
+            MasterStatus::Recording => {
+                if let Some(audio) = &self.audio {
+                    audio.stop_master.store(true, Ordering::Relaxed);
+                    self.master_status = MasterStatus::Finishing;
+                }
+            }
+            MasterStatus::Finishing => (),
+        }
+    }
+
+    pub(super) fn start_master(&mut self) {
+        let rate = self.rate();
+        if self.busy() || self.confirm_open || rate == 0 || self.master_status != MasterStatus::Idle
+        {
+            return;
+        }
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        audio.stop_master.store(false, Ordering::Relaxed);
+        if audio.master_requests.push(MasterTake::new(rate)).is_ok() {
+            self.telemetry.master_frames = 0;
+            self.master_status = MasterStatus::Recording;
+            self.notice = None;
+        } else {
+            self.notice = Some("Hay una grabación general en curso.".into());
+        }
+    }
+
+    pub(super) fn choose_mp3(&mut self, source: Mp3Source) {
+        if self.busy() {
+            return;
+        }
+        let name = self.name();
+        let suffix = match source {
+            Mp3Source::Mix => "mezcla",
+            Mp3Source::Master => "grabación general",
+        };
+        self.io = Some(session_io::mp3_path(format!("{name} - {suffix}"), source));
     }
 
     pub(super) fn poll_io(&mut self) {
@@ -260,6 +318,20 @@ impl LoopApp {
                     FileEvent::Loaded(path, session) => {
                         self.start_audio(self.options.clone(), Some(session), Some(path))
                     }
+                    FileEvent::Mp3Path(path, Mp3Source::Mix) => {
+                        self.export_session(ExportGoal::Mp3(path))
+                    }
+                    FileEvent::Mp3Path(path, Mp3Source::Master) => {
+                        if let Some(take) = &self.master_take {
+                            self.io = Some(session_io::export_master(path, Arc::clone(take)));
+                        }
+                    }
+                    FileEvent::Mp3Saved(source) => {
+                        if source == Mp3Source::Master {
+                            self.master_exported = true;
+                        }
+                        self.notice = Some("MP3 exportado".into());
+                    }
                     FileEvent::Cancelled => (),
                     FileEvent::Error(error) => self.notice = Some(error),
                 }
@@ -273,6 +345,12 @@ impl LoopApp {
     }
 
     pub(super) fn export_session(&mut self, goal: ExportGoal) {
+        if matches!(goal, ExportGoal::ChangeDevices(_)) && self.master_status != MasterStatus::Idle
+        {
+            self.notice =
+                Some("Termina la grabación general antes de cambiar de dispositivo.".into());
+            return;
+        }
         let name = self.name();
         let rate = self.rate();
         let Some(audio) = &mut self.audio else {
@@ -280,6 +358,11 @@ impl LoopApp {
                 ExportGoal::Save(path) => {
                     if let Some(session) = &self.recovered {
                         self.io = Some(session_io::save(path, Arc::clone(session)));
+                    }
+                }
+                ExportGoal::Mp3(path) => {
+                    if let Some(session) = &self.recovered {
+                        self.io = Some(session_io::export_mix(path, Arc::clone(session)));
                     }
                 }
                 ExportGoal::ChangeDevices(options) => {

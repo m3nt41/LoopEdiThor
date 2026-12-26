@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod engine;
 mod layout;
+mod mp3;
 mod panel;
 mod session;
 mod session_io;

@@ -9,7 +9,7 @@ use std::{
 use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::{
-    audio::{Audio, Catalog, Choice, DeviceInfo, Options, Telemetry},
+    audio::{Audio, Catalog, Choice, DeviceInfo, MasterTake, Options, Telemetry},
     engine::{
         Action, BEATS_PER_BAR, Command, EffectsConfig, Pending, RECORD_LENGTHS, State, TRACK_COUNT,
         Tempo, TrackSnapshot,
@@ -17,7 +17,7 @@ use crate::{
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
     session::{MAX_COMPENSATION_MS, Session},
-    session_io::{self, Event as FileEvent},
+    session_io::{self, Event as FileEvent, Mp3Source},
 };
 
 const SESSION_NAME_ID: &str = "session-name";
@@ -37,7 +37,15 @@ struct StartingAudio {
 
 enum ExportGoal {
     Save(PathBuf),
+    Mp3(PathBuf),
     ChangeDevices(Options),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MasterStatus {
+    Idle,
+    Recording,
+    Finishing,
 }
 
 pub(crate) struct LoopApp {
@@ -67,6 +75,11 @@ pub(crate) struct LoopApp {
     io: Option<Receiver<FileEvent>>,
     file: Option<PathBuf>,
     confirm_open: bool,
+    mp3_open: bool,
+    master_status: MasterStatus,
+    master_take: Option<Arc<MasterTake>>,
+    master_exported: bool,
+    confirm_replace_master: bool,
     history: [f32; 64],
     history_next: usize,
 }
@@ -102,6 +115,11 @@ impl LoopApp {
             io: None,
             file: None,
             confirm_open: false,
+            mp3_open: false,
+            master_status: MasterStatus::Idle,
+            master_take: None,
+            master_exported: false,
+            confirm_replace_master: false,
             history: [0.0; 64],
             history_next: 0,
         };
@@ -284,10 +302,22 @@ impl LoopApp {
             layout.open,
             Keycap {
                 icon: Some(Icon::Open),
-                ..keycap("", "Abrir sesión (Ctrl+O)", !self.busy(), false)
+                ..keycap(
+                    "",
+                    "Abrir sesión (Ctrl+O)",
+                    !self.busy() && self.master_status == MasterStatus::Idle,
+                    false,
+                )
             },
         ) {
             self.open_session();
+        }
+        if style.button(
+            ui,
+            layout.mp3,
+            keycap("MP3", "Exportar audio en MP3", !self.busy(), self.mp3_open),
+        ) {
+            self.mp3_open = !self.mp3_open;
         }
         if style.button(
             ui,
@@ -370,11 +400,7 @@ impl LoopApp {
             ui,
             transport.monitor,
             Keycap {
-                label: if style.compact {
-                    "MONITOR"
-                } else {
-                    "ESCUCHAR ENTRADA"
-                },
+                label: "MONITOR",
                 hint: "Activar o desactivar la monitorización directa",
                 icon: None,
                 light: self.monitor.then_some(GREEN),
@@ -383,6 +409,30 @@ impl LoopApp {
         ) && self.send(Command::Monitor(!self.monitor))
         {
             self.monitor = !self.monitor;
+        }
+        let master_status = self.master_status;
+        let seconds = self.telemetry.master_frames / self.rate().max(1) as usize;
+        let duration = format!("■ {:02}:{:02}", seconds / 60, seconds % 60);
+        if style.button(
+            ui,
+            transport.record_mix,
+            Keycap {
+                label: match master_status {
+                    MasterStatus::Idle => "REC MIX",
+                    MasterStatus::Recording => &duration,
+                    MasterStatus::Finishing => "CERRANDO",
+                },
+                hint: "Grabar la mezcla y el micrófono. Pulsa otra vez para terminar.",
+                icon: (master_status == MasterStatus::Idle).then_some(Icon::Record),
+                light: (master_status != MasterStatus::Idle).then_some(RED),
+                enabled: match master_status {
+                    MasterStatus::Idle => ready && !self.busy(),
+                    MasterStatus::Recording => true,
+                    MasterStatus::Finishing => false,
+                },
+            },
+        ) {
+            self.toggle_master();
         }
         let mut tempo = self.tempo;
         if style.button(
@@ -560,7 +610,7 @@ impl LoopApp {
                     }
                 });
                 ui.separator();
-                ui.add_enabled_ui(!busy, |ui| {
+                ui.add_enabled_ui(!busy && self.master_status == MasterStatus::Idle, |ui| {
                     device_choice(
                         ui,
                         "Entrada",
@@ -811,6 +861,21 @@ impl LoopApp {
             self.selected = index;
             self.send(Command::Track(index, Action::Main));
         }
+        let solo = self.telemetry.engine.solo == Some(index);
+        if style.button(
+            ui,
+            layout.solo,
+            Keycap {
+                label: "SOLO",
+                hint: "Escuchar solo esta pista. Pulsa otra vez para volver a la mezcla.",
+                icon: None,
+                light: solo.then_some(color),
+                enabled: ready && (track.frames > 0 || solo),
+            },
+        ) {
+            self.selected = index;
+            self.send(Command::Solo(index));
+        }
     }
 
     fn footer(&mut self, ui: &Ui, style: Style, layout: Footer) {
@@ -989,6 +1054,26 @@ impl eframe::App for LoopApp {
         if self.settings_open {
             self.settings(ui.ctx());
         }
+        if self.mp3_open {
+            self.export_window(ui.ctx());
+        }
+        if self.confirm_replace_master {
+            egui::Window::new("Nueva grabación general")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("La nueva toma sustituirá a la grabación general sin exportar.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancelar").clicked() {
+                            self.confirm_replace_master = false;
+                        }
+                        if ui.button("Grabar otra toma").clicked() {
+                            self.confirm_replace_master = false;
+                            self.start_master();
+                        }
+                    });
+                });
+        }
         if self.confirm_open {
             egui::Window::new("Abrir otra sesión")
                 .collapsible(false)
@@ -1005,6 +1090,48 @@ impl eframe::App for LoopApp {
                         }
                     });
                 });
+        }
+    }
+}
+
+impl LoopApp {
+    fn export_window(&mut self, ctx: &egui::Context) {
+        let available = !self.busy();
+        let has_mix = self
+            .telemetry
+            .engine
+            .tracks
+            .iter()
+            .any(|track| track.frames > 0)
+            || self.recovered.as_ref().is_some_and(|session| {
+                session.tracks.iter().any(|track| !track.samples.is_empty())
+            });
+        let has_master = self.master_take.is_some() && self.master_status == MasterStatus::Idle;
+        let mut chosen = None;
+        egui::Window::new("Exportar MP3")
+            .open(&mut self.mp3_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                if ui
+                    .add_enabled(available && has_mix, egui::Button::new("Mezcla de pistas"))
+                    .clicked()
+                {
+                    chosen = Some(Mp3Source::Mix);
+                }
+                if ui
+                    .add_enabled(
+                        available && has_master,
+                        egui::Button::new("Última grabación general"),
+                    )
+                    .clicked()
+                {
+                    chosen = Some(Mp3Source::Master);
+                }
+            });
+        if let Some(source) = chosen {
+            self.mp3_open = false;
+            self.choose_mp3(source);
         }
     }
 }

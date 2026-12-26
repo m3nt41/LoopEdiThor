@@ -18,6 +18,7 @@ const MAX_TRACK_FRAMES: usize = 48_000 * MAX_TRACK_SECONDS;
 #[derive(Clone, Copy)]
 pub(crate) enum Command {
     Track(usize, Action),
+    Solo(usize),
     PlayAll,
     StopAll,
     InputGain(f32),
@@ -47,6 +48,7 @@ pub(crate) struct Meters {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Snapshot {
     pub tracks: [TrackSnapshot; TRACK_COUNT],
+    pub solo: Option<usize>,
     pub pending: [Pending; TRACK_COUNT],
     pub recording_too_long: [bool; TRACK_COUNT],
     pub meters: Meters,
@@ -56,6 +58,7 @@ pub(crate) struct Snapshot {
 
 pub(crate) struct Engine {
     tracks: [Track; TRACK_COUNT],
+    solo: Option<usize>,
     meters: Meters,
     monitor: bool,
     monitor_gain: f32,
@@ -76,15 +79,26 @@ pub(crate) struct Engine {
     recording_too_long: [bool; TRACK_COUNT],
 }
 
+pub(crate) struct RenderedFrame {
+    pub output: f32,
+    pub program: f32,
+    pub mic: f32,
+}
+
 pub(crate) fn recording_limit(sample_rate: u32) -> usize {
     (sample_rate as usize * MAX_TRACK_SECONDS).min(MAX_TRACK_FRAMES)
 }
 
 impl Engine {
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_capacity(sample_rate, [recording_limit(sample_rate); TRACK_COUNT])
+    }
+
+    pub fn with_capacity(sample_rate: u32, capacities: [usize; TRACK_COUNT]) -> Self {
         let fade_frames = (sample_rate as usize / 200).max(1);
         Self {
-            tracks: std::array::from_fn(|_| Track::new(recording_limit(sample_rate), fade_frames)),
+            tracks: capacities.map(|frames| Track::new(frames, fade_frames)),
+            solo: None,
             meters: Meters::default(),
             monitor: false,
             monitor_gain: 0.0,
@@ -109,6 +123,17 @@ impl Engine {
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Track(index, action) => self.track_command(index, action),
+            Command::Solo(index) => {
+                if self.solo == Some(index) {
+                    self.solo = None;
+                } else if self
+                    .tracks
+                    .get(index)
+                    .is_some_and(|track| track.frames() > 0)
+                {
+                    self.solo = Some(index);
+                }
+            }
             Command::PlayAll => {
                 for track in &mut self.tracks {
                     track.resume(self.rendered_frames);
@@ -155,12 +180,16 @@ impl Engine {
         }
     }
 
-    fn update_compensation(&mut self) {
-        let frames = if self.automatic_compensation {
+    pub fn compensation_frames(&self) -> usize {
+        if self.automatic_compensation {
             self.recording_latency_frames
         } else {
             (self.rate as usize * usize::from(self.compensation_ms) + 500) / 1_000
-        };
+        }
+    }
+
+    fn update_compensation(&mut self) {
+        let frames = self.compensation_frames();
         for track in &mut self.tracks {
             track.set_latency(frames);
         }
@@ -235,6 +264,9 @@ impl Engine {
                 track.align_before_resume(self.rendered_frames);
             }
             track.apply(action);
+            if matches!(action, Action::Clear) && self.solo == Some(index) {
+                self.solo = None;
+            }
         }
     }
 
@@ -243,7 +275,9 @@ impl Engine {
         if let Some((length, reference_bars, origin)) = self
             .tracks
             .iter()
-            .find_map(|track| track.reference(self.rendered_frames))
+            .enumerate()
+            .filter(|(index, _)| self.solo.is_none_or(|solo| solo == *index))
+            .find_map(|(_, track)| track.reference(self.rendered_frames))
         {
             let reference_bars = reference_bars.map_or_else(
                 || ((length + nominal_bar / 2) / nominal_bar).max(1),
@@ -260,6 +294,10 @@ impl Engine {
     }
 
     pub fn render(&mut self, input: Option<f32>) -> f32 {
+        self.render_frame(input).output
+    }
+
+    pub fn render_frame(&mut self, input: Option<f32>) -> RenderedFrame {
         if self.clock.next() {
             for (track, pending) in self.tracks.iter_mut().zip(&mut self.pending) {
                 if let Some((action, _)) = pending.take() {
@@ -281,8 +319,8 @@ impl Engine {
         let monitor_target = if self.monitor { 1.0 } else { 0.0 };
         self.monitor_gain = ramp(self.monitor_gain, monitor_target, self.fade_frames);
         let mut mix = 0.0;
-        for track in &mut self.tracks {
-            mix += track.render(input);
+        for (index, track) in self.tracks.iter_mut().enumerate() {
+            mix += track.render(input, self.solo.is_none_or(|solo| solo == index));
         }
 
         self.master_volume = ramp(
@@ -290,11 +328,16 @@ impl Engine {
             self.target_master_volume,
             self.fade_frames,
         );
-        let mix = self.effects.render(mix) + signal * self.monitor_gain + self.clock.click();
-        let output = limit(mix * self.master_volume);
+        let program = self.effects.render(mix);
+        let output =
+            limit((program + signal * self.monitor_gain + self.clock.click()) * self.master_volume);
         self.meters.output = self.meters.output.max(output.abs());
         self.rendered_frames += 1;
-        output
+        RenderedFrame {
+            output,
+            program: program * self.master_volume,
+            mic: signal * self.master_volume,
+        }
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
@@ -303,6 +346,7 @@ impl Engine {
         self.meters.output = 0.0;
         Snapshot {
             tracks: std::array::from_fn(|index| self.tracks[index].snapshot()),
+            solo: self.solo,
             pending: self
                 .pending
                 .map(|command| command.map_or(Pending::None, |(_, state)| state)),
@@ -341,6 +385,7 @@ impl Engine {
             effects: self.effects_config,
             input_gain: self.target_input_gain,
             master: self.target_master_volume,
+            solo: self.solo,
             compensation_ms: self.compensation_ms,
             automatic_compensation: Some(self.automatic_compensation),
         };
@@ -382,6 +427,10 @@ impl Engine {
         for ((track, saved), len) in self.tracks.iter_mut().zip(&session.tracks).zip(frames) {
             track.restore(saved, session.rate, self.rate, len);
         }
+        self.solo = session
+            .mix
+            .solo
+            .filter(|&index| frames.get(index).is_some_and(|&len| len > 0));
         self.apply(Command::Tempo(session.mix.tempo));
         self.apply(Command::Effects(session.mix.effects));
         self.apply(Command::InputGain(session.mix.input_gain));
@@ -403,7 +452,7 @@ fn ramp(current: f32, target: f32, frames: usize) -> f32 {
     }
 }
 
-fn limit(sample: f32) -> f32 {
+pub(crate) fn limit(sample: f32) -> f32 {
     const KNEE: f32 = 0.8;
     const CEILING: f32 = 0.999;
     let excess = sample.abs() - KNEE;

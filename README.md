@@ -22,10 +22,10 @@ Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelv
 
 ## Probar el audio
 
-1. Elige los dispositivos en **CFG** o pulsa las etiquetas de entrada y salida del pie. El valor inicial usa los predeterminados de Windows. Habla y comprueba que el medidor **Entrada** responde. La monitorización **Escuchar entrada** empieza desactivada.
+1. Elige los dispositivos en **CFG** o pulsa las etiquetas de entrada y salida del pie. El valor inicial usa los predeterminados de Windows. Habla y comprueba que el medidor **Entrada** responde. **MONITOR** empieza desactivado.
 2. Activa **Cuantizar** y elige una duración en **CFG**. Pulsa **REC** o el botón circular de una pista vacía. La toma comienza al pulsar y se cierra tras la duración elegida. Si una pista ya suena, la nueva entra en su misma fase musical. En grabación libre, vuelve a pulsar para cerrar.
 3. Pulsa **OVERDUB** (o **DUB** en la vista compacta). Con duración sincronizada, la capa empieza al pulsar y se cierra tras una vuelta del loop. En modo manual, pulsa otra vez para cerrar. **UNDO** recupera el sonido y la forma de onda anteriores.
-4. Graba en las otras pistas mientras la primera sigue sonando. Prueba **VOL**, **MUTE**, **STOP** y **PLAY**. Los controles de transporte de arriba actúan sobre todas las pistas.
+4. Graba en las otras pistas mientras la primera sigue sonando. **SOLO** aísla una pista mientras las demás conservan su posición. Vuelve a pulsarlo para recuperar la mezcla. **MUTE** conserva su ajuste durante el solo. Los controles de transporte de arriba actúan sobre todas las pistas.
 5. Si se pierde un dispositivo, **Reintentar audio** recupera las muestras capturadas hasta la interrupción. También puedes aplicar otra entrada o salida desde **CFG**. Para abrir un micrófono en Windows, revisa los permisos de micrófono para aplicaciones de escritorio.
 
 Los potenciómetros de entrada y salida se ajustan arrastrando. El doble clic restablece su valor inicial. En el pie, **Est.** muestra la latencia estimada de salida y **Motor** muestra el tiempo de renderizado como porcentaje de la duración de un bloque de audio.
@@ -54,6 +54,13 @@ Puedes comprobar el pulso sin grabar una toma. Activa **Metrónomo**, cambia ent
 - El icono de abrir o `Ctrl+O` abre una sesión local. Los loops abiertos quedan detenidos. Pulsa **Reanudar** para escucharlos.
 - El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la cuantización, la compensación, los efectos, las ganancias y el volumen y mute de cada pista. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
 - Si cambia la frecuencia de salida, el motor convierte las muestras conservando la duración siempre que quepan en el límite de la nueva frecuencia. La sesión anterior sigue abierta si falla la apertura de un archivo o de otro dispositivo.
+
+## Grabación general y MP3
+
+- **REC MIX** empieza a grabar los loops que suenan, los efectos y el micrófono en una sola toma. Pulsa el botón otra vez para terminar. La voz entra en la toma aunque **MONITOR** esté apagado. El metrónomo queda fuera de la mezcla digital.
+- **MP3 → Última grabación general** exporta la toma. Se conserva en memoria hasta la siguiente grabación general o hasta cerrar la aplicación. El límite es de 5 minutos a 48 kHz o menos y de 2 minutos y medio a 96 kHz.
+- **MP3 → Mezcla de pistas** exporta las pistas de la sesión, incluso si están detenidas. Respeta **SOLO**, **MUTE**, los volúmenes y los efectos. La mezcla dura lo que el loop audible más largo. Usa **REC MIX** si quieres elegir la duración o grabar cambios mientras tocas.
+- La exportación requiere `ffmpeg` con `libmp3lame` disponible en el `PATH`. Guarda la sesión como `.loopedithor` si quieres volver a editar las pistas por separado.
 
 ## Atajos
 
