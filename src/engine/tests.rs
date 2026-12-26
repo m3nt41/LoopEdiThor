@@ -88,6 +88,34 @@ fn mixes_five_independent_tracks_with_volume_mute_and_transport() {
 }
 
 #[test]
+fn recording_another_track_captures_only_input_during_playback() {
+    let mut engine = unity_engine(100);
+    let loop_samples = [0.15, -0.23, 0.38, -0.25, 0.05, 0.15];
+    let input_samples = [0.0, 0.001, -0.002, 0.0, 0.001, 0.0];
+
+    command(&mut engine, 0, Action::Record);
+    for sample in loop_samples {
+        engine.render(Some(sample));
+    }
+    command(&mut engine, 0, Action::Main);
+
+    command(&mut engine, 1, Action::Record);
+    for (playback, input) in loop_samples.into_iter().zip(input_samples) {
+        near(engine.render(Some(input)), playback);
+    }
+    command(&mut engine, 1, Action::Main);
+    command(&mut engine, 0, Action::ToggleMute);
+
+    for input in input_samples
+        .into_iter()
+        .cycle()
+        .take(input_samples.len() * 2)
+    {
+        assert_eq!(engine.render(None), input);
+    }
+}
+
+#[test]
 fn undo_restores_only_the_latest_overdub_across_pages_and_wraps() {
     let mut engine = unity_engine(100);
     let frames = 555;
