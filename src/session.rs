@@ -287,6 +287,7 @@ mod tests {
         session.mix.tempo.bpm = 129;
         session.mix.tempo.beats = 8;
         session.mix.tempo.metronome_level = 67;
+        session.mix.tempo.metronome_visual_only = true;
         session.mix.tempo.record_bars = 4;
         session.mix.effects.delay_on = true;
         session.mix.solo = Some(2);

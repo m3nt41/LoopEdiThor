@@ -471,6 +471,29 @@ fn fixed_length_above_capacity_leaves_the_track_empty() {
 }
 
 #[test]
+fn visual_metronome_silences_an_active_click_and_keeps_marking_the_beat() {
+    let mut engine = unity_engine(1_000);
+    let mut tempo = Tempo {
+        metronome: true,
+        ..Tempo::default()
+    };
+    engine.apply(Command::Tempo(tempo));
+    engine.render(None);
+    assert!(engine.render(None).abs() > 0.1);
+
+    tempo.metronome_visual_only = true;
+    engine.apply(Command::Tempo(tempo));
+    for frame in 2..=2_000 {
+        assert_eq!(engine.render(None), 0.0);
+        if frame % 500 == 0 {
+            let snapshot = engine.snapshot();
+            assert_eq!(snapshot.beat, (frame / 500 % 4) as u8);
+            assert!(snapshot.beat_fraction < 0.01);
+        }
+    }
+}
+
+#[test]
 fn metronome_level_changes_the_click_over_a_playing_loop() {
     let mut engine = unity_engine(48_000);
     let loop_level = 0.48;

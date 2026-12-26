@@ -233,25 +233,41 @@ impl LoopApp {
             .copied();
         style.scope(p, layout.scope, history);
         style.recess(p, layout.tempo);
-        let beat = self.telemetry.engine.beat + 1;
+        let beat = self.telemetry.engine.beat;
         let marking_time = self.rate() > 0 && (self.tempo.metronome || self.tempo.quantize);
-        let beat_color = if marking_time && self.telemetry.engine.beat_fraction < 0.22 {
-            if beat == 1 { RED } else { GREEN }
-        } else {
-            INK
-        };
-        let tempo = if marking_time {
-            format!("{} BPM {}/4 · {beat}", self.tempo.bpm, self.tempo.beats)
-        } else {
-            format!("{} BPM · {}/4", self.tempo.bpm, self.tempo.beats)
-        };
+        let center = layout.tempo.center();
         p.text(
-            layout.tempo.center(),
+            center - vec2(0.0, if marking_time { 5.0 } else { 0.0 }) * style.scale,
             Align2::CENTER_CENTER,
-            tempo,
+            format!("{} BPM · {}/4", self.tempo.bpm, self.tempo.beats),
             style.mono(if style.compact { 11.0 } else { 13.0 }),
-            beat_color,
+            INK,
         );
+        if marking_time {
+            let spacing = 12.0 * style.scale;
+            let first_x = center.x - f32::from(self.tempo.beats - 1) * spacing * 0.5;
+            for time in 0..self.tempo.beats {
+                let active = time == beat;
+                let color = if time == 0 { RED } else { GREEN };
+                let position = pos2(
+                    first_x + f32::from(time) * spacing,
+                    center.y + 8.0 * style.scale,
+                );
+                let radius = if time == 0 { 3.5 } else { 2.8 } * style.scale;
+                p.circle_filled(
+                    position,
+                    radius,
+                    if active {
+                        color
+                    } else {
+                        color.gamma_multiply(0.26)
+                    },
+                );
+                if active && self.telemetry.engine.beat_fraction < 0.22 {
+                    p.circle_stroke(position, radius + 1.5 * style.scale, (style.scale, color));
+                }
+            }
+        }
         ui.interact(
             layout.tempo,
             ui.make_persistent_id("tiempo-actual"),
@@ -435,15 +451,34 @@ impl LoopApp {
             self.toggle_master();
         }
         let mut tempo = self.tempo;
+        let beat = self.telemetry.engine.beat;
+        let metronome_light = tempo.metronome.then(|| {
+            if tempo.metronome_visual_only {
+                if self.telemetry.engine.beat_fraction < 0.22 {
+                    if beat == 0 { RED } else { GREEN }
+                } else {
+                    GREEN.gamma_multiply(0.60)
+                }
+            } else {
+                GREEN
+            }
+        });
         if style.button(
             ui,
             transport.metronome,
-            keycap(
-                if style.compact { "METRO" } else { "METRÓNOMO" },
-                "Metrónomo en la salida. Ajusta su volumen en CFG.",
-                ready,
-                tempo.metronome,
-            ),
+            Keycap {
+                label: if tempo.metronome_visual_only {
+                    "PULSO"
+                } else if style.compact {
+                    "METRO"
+                } else {
+                    "METRÓNOMO"
+                },
+                hint: "Activar el metrónomo. Ajusta el modo y el volumen en CFG.",
+                icon: None,
+                light: metronome_light,
+                enabled: ready,
+            },
         ) {
             tempo.metronome = !tempo.metronome;
         }
@@ -580,7 +615,9 @@ impl LoopApp {
                                 .suffix("/4"),
                         );
                     });
-                    ui.add(
+                    ui.checkbox(&mut tempo.metronome_visual_only, "Metrónomo solo visual");
+                    ui.add_enabled(
+                        !tempo.metronome_visual_only,
                         egui::Slider::new(&mut tempo.metronome_level, 0..=100)
                             .suffix(" %")
                             .text("Volumen del metrónomo"),

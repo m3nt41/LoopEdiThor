@@ -3,6 +3,8 @@ pub(crate) struct Tempo {
     pub bpm: u16,
     pub beats: u8,
     pub metronome: bool,
+    #[serde(default)]
+    pub metronome_visual_only: bool,
     #[serde(default = "default_metronome_level")]
     pub metronome_level: u8,
     pub quantize: bool,
@@ -27,6 +29,7 @@ impl Default for Tempo {
             bpm: 120,
             beats: 4,
             metronome: false,
+            metronome_visual_only: false,
             metronome_level: default_metronome_level(),
             quantize: false,
             record_bars: default_record_bars(),
@@ -35,6 +38,10 @@ impl Default for Tempo {
 }
 
 impl Tempo {
+    fn audible_metronome(self) -> bool {
+        self.metronome && !self.metronome_visual_only
+    }
+
     pub fn normalized(self) -> Self {
         Self {
             bpm: self.bpm.clamp(40, 240),
@@ -82,6 +89,9 @@ impl Clock {
     pub fn configure(&mut self, tempo: Tempo) {
         self.tempo = tempo.normalized();
         self.beat = self.beat.min(self.tempo.beats - 1);
+        if !self.tempo.audible_metronome() {
+            self.click_gain = 0.0;
+        }
     }
 
     pub fn next(&mut self) -> bool {
@@ -89,7 +99,7 @@ impl Clock {
         if new_beat {
             self.phase -= self.period;
             self.beat = (self.beat + 1) % self.tempo.beats;
-            self.click_gain = if self.tempo.metronome {
+            self.click_gain = if self.tempo.audible_metronome() {
                 let accent = if self.beat == 0 { 0.78 } else { 0.60 };
                 accent * f32::from(self.tempo.metronome_level) / 100.0
             } else {
@@ -143,5 +153,6 @@ mod tests {
             serde_json::from_str(r#"{"bpm":124,"beats":4,"metronome":true,"quantize":false}"#)
                 .unwrap();
         assert_eq!(tempo.metronome_level, Tempo::default().metronome_level);
+        assert!(tempo.audible_metronome());
     }
 }
