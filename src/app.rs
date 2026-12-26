@@ -384,7 +384,7 @@ impl LoopApp {
             transport.metronome,
             keycap(
                 if style.compact { "METRO" } else { "METRÓNOMO" },
-                "Metrónomo",
+                "Metrónomo en la salida. Ajusta su volumen en CFG.",
                 ready,
                 tempo.metronome,
             ),
@@ -515,6 +515,11 @@ impl LoopApp {
                                 .suffix("/4"),
                         );
                     });
+                    ui.add(
+                        egui::Slider::new(&mut tempo.metronome_level, 0..=100)
+                            .suffix(" %")
+                            .text("Volumen del metrónomo"),
+                    );
                     ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
                     ui.add(
                         egui::Slider::new(&mut compensation, 0..=MAX_COMPENSATION_MS)

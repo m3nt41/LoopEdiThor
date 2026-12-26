@@ -3,7 +3,13 @@ pub(crate) struct Tempo {
     pub bpm: u16,
     pub beats: u8,
     pub metronome: bool,
+    #[serde(default = "default_metronome_level")]
+    pub metronome_level: u8,
     pub quantize: bool,
+}
+
+fn default_metronome_level() -> u8 {
+    75
 }
 
 impl Default for Tempo {
@@ -12,6 +18,7 @@ impl Default for Tempo {
             bpm: 120,
             beats: 4,
             metronome: false,
+            metronome_level: default_metronome_level(),
             quantize: false,
         }
     }
@@ -22,6 +29,7 @@ impl Tempo {
         Self {
             bpm: self.bpm.clamp(40, 240),
             beats: self.beats.clamp(2, 7),
+            metronome_level: self.metronome_level.min(100),
             ..self
         }
     }
@@ -36,7 +44,7 @@ pub(super) struct Clock {
     sample_rate: f32,
     click_age: u32,
     click_len: u32,
-    has_click: bool,
+    click_gain: f32,
 }
 
 impl Clock {
@@ -49,8 +57,8 @@ impl Clock {
             period: rate * 60,
             sample_rate: rate as f32,
             click_age: 0,
-            click_len: (rate / 45).max(1),
-            has_click: false,
+            click_len: (rate / 28).max(1),
+            click_gain: 0.0,
         }
     }
 
@@ -64,7 +72,12 @@ impl Clock {
         if new_beat {
             self.phase -= self.period;
             self.beat = (self.beat + 1) % self.tempo.beats;
-            self.has_click = self.tempo.metronome;
+            self.click_gain = if self.tempo.metronome {
+                let accent = if self.beat == 0 { 0.78 } else { 0.60 };
+                accent * f32::from(self.tempo.metronome_level) / 100.0
+            } else {
+                0.0
+            };
             self.click_age = 0;
         }
         self.phase += u32::from(self.tempo.bpm);
@@ -72,17 +85,35 @@ impl Clock {
     }
 
     pub fn click(&mut self) -> f32 {
-        if !self.has_click || self.click_age >= self.click_len {
+        if self.click_gain == 0.0 || self.click_age >= self.click_len {
             return 0.0;
         }
         let age = self.click_age as f32;
         let lifetime = 1.0 - age / self.click_len as f32;
+        let attack = (age / (self.sample_rate * 0.0006).max(1.0)).min(1.0);
         let hz = if self.beat == 0 { 1_650.0 } else { 1_050.0 };
         self.click_age += 1;
-        (std::f32::consts::TAU * hz * age / self.sample_rate).sin() * lifetime * lifetime * 0.26
+        (std::f32::consts::TAU * hz * age / self.sample_rate).sin()
+            * attack
+            * lifetime
+            * lifetime
+            * self.click_gain
     }
 
     pub fn beat_fraction(&self) -> f32 {
         self.phase as f32 / self.period as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tempo;
+
+    #[test]
+    fn earlier_sessions_use_the_default_metronome_level() {
+        let tempo: Tempo =
+            serde_json::from_str(r#"{"bpm":124,"beats":4,"metronome":true,"quantize":false}"#)
+                .unwrap();
+        assert_eq!(tempo.metronome_level, Tempo::default().metronome_level);
     }
 }

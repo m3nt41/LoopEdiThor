@@ -39,7 +39,7 @@ LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el
 ## Tempo y efectos
 
 - Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 7/4.
-- Activa **Metrónomo** para oír el pulso y su primer tiempo acentuado. El indicador de la cabecera muestra el tiempo actual.
+- Activa **Metrónomo** para oír el pulso y su primer tiempo acentuado mientras grabas o reproduces las pistas. Ajusta **Volumen del metrónomo** en **CFG** y mantenlo al nivel que necesites para oírlo sobre los loops. El clic se envía a la salida master y queda fuera del audio guardado por el motor en cada pista. El indicador de la cabecera muestra el tiempo actual.
 - Con **Cuantizar** activo, el inicio y el cierre de la grabación y del overdub se ejecutan en el siguiente primer tiempo. La pista muestra la acción en cola. Repite la acción para cancelarla. **Esc** cancela las acciones en cola y detiene las pistas.
 - **REV**, **DLY** y **LPF** encienden la reverb, el delay y el filtro paso bajo. Los potenciómetros ajustan la cantidad de reverb y delay y la frecuencia del filtro. El delay usa una negra al sincronizarse, o 375 ms en modo libre (en **CFG**).
 - El BPM cambia el reloj, el metrónomo y el delay sincronizado. Los loops ya grabados conservan su duración original.

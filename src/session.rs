@@ -244,6 +244,7 @@ mod tests {
         let path = dir.path().join("sesión.loopedithor");
         let mut session = Session::allocate("Sesión".into(), 48_000, [3, 0, 4, 0, 0]);
         session.mix.tempo.bpm = 129;
+        session.mix.tempo.metronome_level = 67;
         session.mix.effects.delay_on = true;
         session.mix.compensation_ms = 42;
         session.tracks[0].samples.copy_from_slice(&[-0.2, 0.3, 1.5]);

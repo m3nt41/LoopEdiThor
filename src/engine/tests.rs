@@ -236,12 +236,42 @@ fn transport_stop_cancels_queued_capture_and_click_is_not_recorded() {
     assert!(peak > 0.1);
     command(&mut engine, 0, Action::Main);
     engine.apply(Command::Tempo(Tempo::default()));
-    for _ in 0..1_100 {
+    for _ in 0..1_800 {
         engine.render(None);
     }
     for _ in 0..512 {
         assert_eq!(engine.render(None), 0.0);
     }
+}
+
+#[test]
+fn metronome_level_changes_the_click_over_a_playing_loop() {
+    let mut engine = unity_engine(48_000);
+    let loop_level = 0.48;
+    record(&mut engine, 0, 1_000, loop_level);
+    command(&mut engine, 0, Action::Main);
+    let mut tempo = Tempo {
+        metronome: true,
+        metronome_level: 0,
+        ..Default::default()
+    };
+    engine.apply(Command::Tempo(tempo));
+    // Play through the next quarter note with the click level at zero.
+    for _ in 1_000..1_240 {
+        engine.render(None);
+    }
+    for _ in 1_240..25_000 {
+        near(engine.render(None), loop_level);
+    }
+
+    tempo.metronome_level = Tempo::default().metronome_level;
+    engine.apply(Command::Tempo(tempo));
+    let mut peak: f32 = 0.0;
+    for _ in 25_000..49_000 {
+        peak = peak.max(engine.render(None));
+    }
+    assert!(peak > loop_level + 0.32);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
 }
 
 #[test]
