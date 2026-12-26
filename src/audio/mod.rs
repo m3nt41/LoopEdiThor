@@ -1,5 +1,6 @@
 mod capture;
 mod devices;
+mod latency;
 
 use std::{
     sync::{
@@ -20,8 +21,9 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::engine::{Command, Engine, Snapshot};
 use crate::session::Session;
-use capture::Capture;
+use capture::{Capture, InputSample};
 pub(crate) use devices::{Catalog, Choice, Options};
+use latency::{RecordingLatency, relative_ns};
 
 const INPUT_FAILED: u8 = 1;
 const OUTPUT_FAILED: u8 = 2;
@@ -51,6 +53,7 @@ pub(crate) struct Export {
 pub(crate) struct Telemetry {
     pub engine: Snapshot,
     pub output_latency_ms: Option<f32>,
+    pub recording_latency_ms: Option<f32>,
     pub render_load: Option<f32>,
 }
 
@@ -205,6 +208,7 @@ fn open_devices(
     };
     let (sender, receiver) = RingBuffer::new((input_rate as usize / 4).max(2));
     let overflow = Arc::new(AtomicBool::new(false));
+    let timing_origin = Instant::now();
     let mut engine = Box::new(Engine::new(output_rate));
     if let Some(session) = initial {
         engine.restore(session)?;
@@ -217,6 +221,7 @@ fn open_devices(
         &input,
         &in_config,
         sender,
+        timing_origin,
         Arc::clone(&overflow),
         Arc::clone(errors),
     )?;
@@ -234,6 +239,8 @@ fn open_devices(
             output_rate,
             frames_since_snapshot: 0,
             render_load: 0.0,
+            timing_origin,
+            recording_latency: RecordingLatency::default(),
         },
         Arc::clone(errors),
     )?;
@@ -249,7 +256,8 @@ fn open_devices(
 fn build_input<T: SizedSample>(
     device: &Device,
     config: &StreamConfig,
-    mut input: Producer<f32>,
+    mut input: Producer<InputSample>,
+    timing_origin: Instant,
     overflow: Arc<AtomicBool>,
     errors: Arc<AtomicU8>,
 ) -> Result<Stream, String>
@@ -258,17 +266,33 @@ where
 {
     let channels = usize::from(config.channels);
     let scale = 1.0 / channels as f32;
+    let nanos_per_frame = 1_000_000_000.0 / f64::from(config.sample_rate.0);
     device
         .build_input_stream(
             config,
-            move |data: &[T], _| {
-                for frame in data.chunks_exact(channels) {
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
+                let arrived_ns = relative_ns(timing_origin, Instant::now());
+                let times = info.timestamp();
+                let frame_age = times
+                    .callback
+                    .duration_since(&times.capture)
+                    .filter(|delay| *delay <= Duration::from_millis(500))
+                    .map_or_else(
+                        || (data.len() / channels).saturating_sub(1) as f64 * nanos_per_frame,
+                        |delay| delay.as_nanos() as f64,
+                    );
+                let first_ns = arrived_ns - frame_age as i64;
+                for (index, frame) in data.chunks_exact(channels).enumerate() {
                     let mono: f32 = frame
                         .iter()
                         .map(|sample| sample.to_sample::<f32>())
                         .filter(|sample| sample.is_finite())
                         .sum();
-                    if input.push((mono * scale).clamp(-1.0, 1.0)).is_err() {
+                    let sample = InputSample {
+                        value: (mono * scale).clamp(-1.0, 1.0),
+                        captured_ns: first_ns + (index as f64 * nanos_per_frame) as i64,
+                    };
+                    if input.push(sample).is_err() {
                         overflow.store(true, Ordering::Relaxed);
                         break;
                     }
@@ -291,6 +315,8 @@ struct Render {
     output_rate: u32,
     frames_since_snapshot: usize,
     render_load: f32,
+    timing_origin: Instant,
+    recording_latency: RecordingLatency,
 }
 
 struct ExportProgress {
@@ -373,6 +399,20 @@ impl Render {
             data.fill(T::EQUILIBRIUM);
             return;
         };
+        let frames = data.len() / channels;
+        let block_seconds = frames.max(1) as f32 / self.output_rate as f32;
+        let times = info.timestamp();
+        let output_delay = times.playback.duration_since(&times.callback);
+        self.capture
+            .begin_block(self.overflow.swap(false, Ordering::Relaxed));
+        if let Some(captured_ns) = self.capture.next_timestamp_ns() {
+            self.recording_latency.observe(
+                captured_ns,
+                relative_ns(self.timing_origin, started),
+                output_delay.unwrap_or_else(|| Duration::from_secs_f32(block_seconds)),
+            );
+            engine.set_recording_latency(self.recording_latency.frames(self.output_rate));
+        }
         let mut command_handled = false;
         if self.export.is_none() {
             for _ in 0..MAX_COMMANDS_PER_BLOCK {
@@ -393,12 +433,9 @@ impl Render {
                 });
             }
         }
-        self.capture
-            .begin_block(self.overflow.swap(false, Ordering::Relaxed));
         for frame in data.chunks_mut(channels) {
             frame.fill(T::from_sample(engine.render(self.capture.next())));
         }
-        let frames = data.len() / channels;
         engine.update_waveforms(frames);
         if let Some(progress) = &mut self.export {
             progress.copy(engine, frames.saturating_mul(64).clamp(256, 32_768));
@@ -411,21 +448,16 @@ impl Render {
             progress.result = result;
             self.export = Some(progress);
         }
-        let block_seconds = frames.max(1) as f32 / self.output_rate as f32;
         let load = started.elapsed().as_secs_f32() / block_seconds;
         self.render_load += (load - self.render_load) * 0.08;
         self.frames_since_snapshot = self.frames_since_snapshot.saturating_add(frames);
         if (command_handled || self.frames_since_snapshot >= self.output_rate as usize / 90)
             && self.pipes.snapshots.slots() > 0
         {
-            let times = info.timestamp();
-            let output_latency_ms = times
-                .playback
-                .duration_since(&times.callback)
-                .map(|duration| duration.as_secs_f32() * 1_000.0);
             let _ = self.pipes.snapshots.push(Telemetry {
                 engine: engine.snapshot(),
-                output_latency_ms,
+                output_latency_ms: output_delay.map(|duration| duration.as_secs_f32() * 1_000.0),
+                recording_latency_ms: self.recording_latency.milliseconds(),
                 render_load: Some(self.render_load),
             });
             self.frames_since_snapshot = 0;

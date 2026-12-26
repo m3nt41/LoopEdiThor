@@ -6,11 +6,19 @@ pub(crate) struct Tempo {
     #[serde(default = "default_metronome_level")]
     pub metronome_level: u8,
     pub quantize: bool,
+    #[serde(default = "default_record_bars")]
+    pub record_bars: u8,
 }
 
 fn default_metronome_level() -> u8 {
     75
 }
+
+fn default_record_bars() -> u8 {
+    1
+}
+
+pub(crate) const RECORD_LENGTHS: [u8; 5] = [0, 1, 2, 4, 8];
 
 impl Default for Tempo {
     fn default() -> Self {
@@ -20,6 +28,7 @@ impl Default for Tempo {
             metronome: false,
             metronome_level: default_metronome_level(),
             quantize: false,
+            record_bars: default_record_bars(),
         }
     }
 }
@@ -30,6 +39,11 @@ impl Tempo {
             bpm: self.bpm.clamp(40, 240),
             beats: self.beats.clamp(2, 7),
             metronome_level: self.metronome_level.min(100),
+            record_bars: if RECORD_LENGTHS.contains(&self.record_bars) {
+                self.record_bars
+            } else {
+                default_record_bars()
+            },
             ..self
         }
     }
@@ -102,6 +116,17 @@ impl Clock {
 
     pub fn beat_fraction(&self) -> f32 {
         self.phase as f32 / self.period as f32
+    }
+
+    pub fn frames_for_bars(&self, bars: usize) -> usize {
+        let bpm = usize::from(self.tempo.bpm);
+        (self.period as usize * usize::from(self.tempo.beats) * bars + bpm / 2) / bpm
+    }
+
+    pub fn bar_position(&self) -> usize {
+        let bar = self.period as usize * usize::from(self.tempo.beats);
+        let within = (self.period as usize * usize::from(self.beat) + self.phase as usize) % bar;
+        within / usize::from(self.tempo.bpm)
     }
 }
 

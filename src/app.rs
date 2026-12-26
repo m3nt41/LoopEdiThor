@@ -10,7 +10,10 @@ use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::{
     audio::{Audio, Catalog, Choice, DeviceInfo, Options, Telemetry},
-    engine::{Action, Command, EffectsConfig, Pending, State, TRACK_COUNT, Tempo, TrackSnapshot},
+    engine::{
+        Action, Command, EffectsConfig, Pending, RECORD_LENGTHS, State, TRACK_COUNT, Tempo,
+        TrackSnapshot,
+    },
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
     session::{MAX_COMPENSATION_MS, Session},
@@ -53,6 +56,7 @@ pub(crate) struct LoopApp {
     tempo: Tempo,
     effects: EffectsConfig,
     compensation_ms: u16,
+    automatic_compensation: bool,
     options: Options,
     draft_options: Options,
     devices: Catalog,
@@ -87,6 +91,7 @@ impl LoopApp {
             tempo: Tempo::default(),
             effects: EffectsConfig::default(),
             compensation_ms: 0,
+            automatic_compensation: true,
             options: Options::default(),
             draft_options: Options::default(),
             devices: Catalog::default(),
@@ -107,6 +112,7 @@ impl LoopApp {
     fn main_enabled(&self, track: &TrackSnapshot) -> bool {
         self.controls_ready()
             && !track.finishing
+            && track.timed.is_none()
             && (self.telemetry.engine.meters.capture_active
                 || !matches!(track.state, State::Empty | State::Playing))
     }
@@ -391,12 +397,19 @@ impl LoopApp {
         ) {
             tempo.metronome = !tempo.metronome;
         }
+        let sync_label = if tempo.quantize && tempo.record_bars > 0 {
+            format!("SYNC · {}", tempo.record_bars)
+        } else if style.compact {
+            "CUANT.".into()
+        } else {
+            "CUANTIZAR".into()
+        };
         if style.button(
             ui,
             transport.quantize,
             keycap(
-                if style.compact { "CUANT." } else { "CUANTIZAR" },
-                "Cuantizar grabación y overdub al inicio del compás",
+                &sync_label,
+                "Grabación sincronizada. Elige la longitud en CFG.",
                 ready,
                 tempo.quantize,
             ),
@@ -493,6 +506,8 @@ impl LoopApp {
         let mut tempo = self.tempo;
         let mut effects = self.effects;
         let mut compensation = self.compensation_ms;
+        let mut automatic = self.automatic_compensation;
+        let recording_latency_ms = self.telemetry.recording_latency_ms;
         let busy = self.busy();
         let ready = self.controls_ready();
         let mut apply_devices = false;
@@ -520,12 +535,29 @@ impl LoopApp {
                             .suffix(" %")
                             .text("Volumen del metrónomo"),
                     );
+                    egui::ComboBox::from_label("Duración con sincronización")
+                        .selected_text(record_length(tempo.record_bars))
+                        .show_ui(ui, |ui| {
+                            for bars in RECORD_LENGTHS {
+                                ui.selectable_value(
+                                    &mut tempo.record_bars,
+                                    bars,
+                                    record_length(bars),
+                                );
+                            }
+                        });
                     ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
-                    ui.add(
-                        egui::Slider::new(&mut compensation, 0..=MAX_COMPENSATION_MS)
-                            .suffix(" ms")
-                            .text("Compensación de grabación"),
-                    );
+                    ui.checkbox(&mut automatic, "Compensación automática de grabación");
+                    if let Some(ms) = recording_latency_ms {
+                        ui.label(format!("Retardo estimado de grabación · {ms:.1} ms"));
+                    }
+                    if !automatic {
+                        ui.add(
+                            egui::Slider::new(&mut compensation, 0..=MAX_COMPENSATION_MS)
+                                .suffix(" ms")
+                                .text("Compensación manual"),
+                        );
+                    }
                 });
                 ui.separator();
                 ui.add_enabled_ui(!busy, |ui| {
@@ -570,8 +602,14 @@ impl LoopApp {
             });
         self.set_tempo(tempo);
         self.set_effects(effects);
-        if compensation != self.compensation_ms && self.send(Command::Compensation(compensation)) {
+        if (compensation != self.compensation_ms || automatic != self.automatic_compensation)
+            && self.send(Command::Compensation {
+                automatic,
+                ms: compensation,
+            })
+        {
             self.compensation_ms = compensation;
+            self.automatic_compensation = automatic;
         }
         if scan {
             self.scan_devices();
@@ -613,20 +651,27 @@ impl LoopApp {
             color,
         );
         let pending = self.telemetry.engine.pending[index];
+        let too_long = self.telemetry.engine.recording_too_long[index];
         let state = match pending {
+            Pending::None if too_long => "EXCEDE LÍMITE",
             Pending::None if track.finishing => "CERRANDO TOMA",
             Pending::None => state_label(track.state),
-            Pending::Record => "REC EN COLA",
-            Pending::Close => "CIERRE EN COLA",
-            Pending::Overdub => "DUB EN COLA",
+            Pending::Record => "REC EN EL 1",
+            Pending::Close => "CIERRA EN EL 1",
+            Pending::Overdub => "CAPA EN EL 1",
         };
+        let timed_status = track.timed.map(|(elapsed, total)| {
+            let remaining = total.saturating_sub(elapsed) as f32 / rate.max(1) as f32;
+            let action = if recording { "REC" } else { "CAPA" };
+            format!("{action} · QUEDAN {remaining:.1} s")
+        });
         let badge = layout.header.shrink2(vec2(6.0, 4.0) * style.scale);
         p.text(
             badge.right_center(),
             Align2::RIGHT_CENTER,
-            state,
+            timed_status.as_deref().unwrap_or(state),
             style.mono(if style.compact { 11.0 } else { 15.0 }),
-            if pending != Pending::None {
+            if pending != Pending::None || too_long {
                 COLORS[4]
             } else if recording || dubbing {
                 RED
@@ -654,7 +699,9 @@ impl LoopApp {
                     hint: "Grabar o cerrar el loop",
                     icon: Some(Icon::Record),
                     light: recording.then_some(RED),
-                    enabled: ready && (recording || (!present && capturing)),
+                    enabled: ready
+                        && track.timed.is_none()
+                        && (recording || (!present && capturing)),
                 },
                 Action::Record,
             ),
@@ -665,7 +712,7 @@ impl LoopApp {
                     hint: "Reproducir, pausar o cerrar la toma",
                     icon: Some(Icon::Play),
                     light: playing.then_some(color),
-                    enabled: ready && present,
+                    enabled: ready && track.timed.is_none() && present,
                 },
                 Action::Play,
             ),
@@ -677,6 +724,7 @@ impl LoopApp {
                     icon: Some(Icon::Dub),
                     light: dubbing.then_some(RED),
                     enabled: ready
+                        && track.timed.is_none()
                         && !track.finishing
                         && (dubbing || (capturing && (playing || track.state == State::Stopped))),
                 },
@@ -733,7 +781,20 @@ impl LoopApp {
             }
         }
 
-        let (label, icon, hint) = pad_action(track.state);
+        let (label, icon, hint) = if track.timed.is_some() {
+            (
+                "AUTO",
+                if recording { Icon::Record } else { Icon::Dub },
+                "La toma termina automáticamente",
+            )
+        } else {
+            pad_action(track.state)
+        };
+        let pad_progress = track
+            .timed
+            .map(|(elapsed, total)| elapsed as f32 / total as f32)
+            .or(progress)
+            .or_else(|| recording.then_some(1.0));
         if style.pad(
             ui,
             layout.pad,
@@ -744,7 +805,7 @@ impl LoopApp {
                 light: Some(led),
                 enabled: self.main_enabled(&track),
             },
-            progress.or_else(|| recording.then_some(1.0)),
+            pad_progress,
             recording || playing,
         ) {
             self.selected = index;
@@ -955,6 +1016,14 @@ fn keycap<'a>(label: &'a str, hint: &'a str, enabled: bool, active: bool) -> Key
         icon: None,
         light: active.then_some(GREEN),
         enabled,
+    }
+}
+
+fn record_length(bars: u8) -> String {
+    match bars {
+        0 => "Manual al compás".into(),
+        1 => "1 compás".into(),
+        _ => format!("{bars} compases"),
     }
 }
 

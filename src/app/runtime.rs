@@ -37,7 +37,10 @@ impl LoopApp {
                         Command::Tempo(self.tempo),
                         Command::Effects(self.effects),
                         Command::InputGain(self.input_gain),
-                        Command::Compensation(self.compensation_ms),
+                        Command::Compensation {
+                            automatic: self.automatic_compensation,
+                            ms: self.compensation_ms,
+                        },
                     ] {
                         let _ = audio.commands.push(command);
                     }
@@ -87,6 +90,7 @@ impl LoopApp {
                     self.input_gain = session.mix.input_gain;
                     self.master = session.mix.master;
                     self.compensation_ms = session.mix.compensation_ms;
+                    self.automatic_compensation = session.mix.uses_automatic_compensation();
                     self.volumes = session.tracks.each_ref().map(|track| track.settings.volume);
                     if let Some(file) = starting.file {
                         self.session_name.clone_from(&session.name);

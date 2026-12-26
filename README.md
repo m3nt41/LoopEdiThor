@@ -23,8 +23,8 @@ Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelv
 ## Probar el audio
 
 1. Elige los dispositivos en **CFG** o pulsa las etiquetas de entrada y salida del pie. El valor inicial usa los predeterminados de Windows. Habla y comprueba que el medidor **Entrada** responde. La monitorización **Escuchar entrada** empieza desactivada.
-2. Pulsa **REC** o el botón circular de la pista 1. Cuando el motor arranca la toma, se enciende el botón y aparece **GRABANDO** con la duración real. Vuelve a pulsarlo para cerrar el loop. Comprueba que se repite sin un clic marcado y que el anillo vuelve al inicio en cada vuelta.
-3. Pulsa **OVERDUB** (o **DUB** en la vista compacta), graba otro sonido y vuelve a pulsarlo para cerrar la capa. Pulsa **UNDO** y comprueba que se recuperan el sonido y la forma de onda anteriores.
+2. Activa **Cuantizar** y elige una duración en **CFG**. Pulsa **REC** o el botón circular de una pista vacía. La toma comienza al pulsar y se cierra tras la duración elegida. Si una pista ya suena, la nueva entra en su misma fase musical. En grabación libre, vuelve a pulsar para cerrar.
+3. Pulsa **OVERDUB** (o **DUB** en la vista compacta). Con duración sincronizada, la capa empieza al pulsar y se cierra tras una vuelta del loop. En modo manual, pulsa otra vez para cerrar. **UNDO** recupera el sonido y la forma de onda anteriores.
 4. Graba en las otras pistas mientras la primera sigue sonando. Prueba **VOL**, **MUTE**, **STOP** y **PLAY**. Los controles de transporte de arriba actúan sobre todas las pistas.
 5. Si se pierde un dispositivo, **Reintentar audio** recupera las muestras capturadas hasta la interrupción. También puedes aplicar otra entrada o salida desde **CFG**. Para abrir un micrófono en Windows, revisa los permisos de micrófono para aplicaciones de escritorio.
 
@@ -32,7 +32,7 @@ Los potenciómetros de entrada y salida se ajustan arrastrando. El doble clic re
 
 Los loops son mono. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Guarda la sesión antes de salir para conservar las tomas.
 
-En **CFG** puedes seleccionar el búfer cuando los dispositivos admiten el tamaño elegido. **Automático** usa el tamaño predeterminado de CPAL. La **compensación de grabación** va de 0 a 250 ms y alinea la captura inicial y los overdubs cuando tu entrada llega retrasada. La cantidad se ajusta por dispositivo y se aplica a la próxima toma. La latencia estimada del pie corresponde solo a la salida.
+En **CFG** puedes seleccionar el búfer cuando los dispositivos admiten el tamaño elegido. **Automático** usa el tamaño predeterminado de CPAL. La **compensación automática de grabación** está activa inicialmente. Estima la latencia de entrada, la cola interna de captura y la latencia de salida para alinear una toma con el pulso que escuchas. Se fija al empezar cada toma y conserva la duración del loop y las pausas tocadas. Si necesitas calibrarla a mano, desactiva esa opción y elige entre 0 y 250 ms. El pie muestra solo la latencia de salida.
 
 LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el controlador devuelve parte de la salida a esa entrada, la grabación también la contiene.
 
@@ -40,7 +40,9 @@ LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el
 
 - Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 7/4.
 - Activa **Metrónomo** para oír el pulso y su primer tiempo acentuado mientras grabas o reproduces las pistas. Ajusta **Volumen del metrónomo** en **CFG** y mantenlo al nivel que necesites para oírlo sobre los loops. El clic se envía a la salida master y queda fuera del audio guardado por el motor en cada pista. El indicador de la cabecera muestra el tiempo actual.
-- Con **Cuantizar** activo, el inicio y el cierre de la grabación y del overdub se ejecutan en el siguiente primer tiempo. La pista muestra la acción en cola. Repite la acción para cancelarla. **Esc** cancela las acciones en cola y detiene las pistas.
+- Activa **Cuantizar** y elige **1, 2, 4 u 8 compases** en **CFG**. **REC** empieza inmediatamente y termina solo. El tiempo restante y el anillo muestran el avance de la toma. Para overdub, la duración es una vuelta de la pista. **STOP** permite terminar antes.
+- Si ya suena un loop, sirve de referencia para las nuevas tomas. La fase se guarda con cada pista sincronizada, así que puedes detenerla y reanudarla en el punto correspondiente del ciclo.
+- **Manual al compás** conserva el armado y cierre en el siguiente primer tiempo. Con **Cuantizar** apagado, grabas y cierras en el momento de cada pulsación. **Esc** cancela las acciones pendientes y detiene las pistas.
 - **REV**, **DLY** y **LPF** encienden la reverb, el delay y el filtro paso bajo. Los potenciómetros ajustan la cantidad de reverb y delay y la frecuencia del filtro. El delay usa una negra al sincronizarse, o 375 ms en modo libre (en **CFG**).
 - El BPM cambia el reloj, el metrónomo y el delay sincronizado. Los loops ya grabados conservan su duración original.
 

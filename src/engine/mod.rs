@@ -5,7 +5,7 @@ mod waveform;
 
 use crate::session::{MAX_COMPENSATION_MS, MixSettings, Session};
 use clock::Clock;
-pub(crate) use clock::Tempo;
+pub(crate) use clock::{RECORD_LENGTHS, Tempo};
 use effects::Effects;
 pub(crate) use effects::EffectsConfig;
 use track::Track;
@@ -25,7 +25,7 @@ pub(crate) enum Command {
     Monitor(bool),
     Tempo(Tempo),
     Effects(EffectsConfig),
-    Compensation(u16),
+    Compensation { automatic: bool, ms: u16 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub(crate) struct Meters {
 pub(crate) struct Snapshot {
     pub tracks: [TrackSnapshot; TRACK_COUNT],
     pub pending: [Pending; TRACK_COUNT],
+    pub recording_too_long: [bool; TRACK_COUNT],
     pub meters: Meters,
     pub beat: u8,
     pub beat_fraction: f32,
@@ -69,6 +70,10 @@ pub(crate) struct Engine {
     pending: [Option<(Action, Pending)>; TRACK_COUNT],
     rate: u32,
     compensation_ms: u16,
+    automatic_compensation: bool,
+    recording_latency_frames: usize,
+    rendered_frames: i64,
+    recording_too_long: [bool; TRACK_COUNT],
 }
 
 pub(crate) fn recording_limit(sample_rate: u32) -> usize {
@@ -94,13 +99,21 @@ impl Engine {
             pending: [None; TRACK_COUNT],
             rate: sample_rate,
             compensation_ms: 0,
+            automatic_compensation: true,
+            recording_latency_frames: 0,
+            rendered_frames: 0,
+            recording_too_long: [false; TRACK_COUNT],
         }
     }
 
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Track(index, action) => self.track_command(index, action),
-            Command::PlayAll => self.tracks.iter_mut().for_each(Track::resume),
+            Command::PlayAll => {
+                for track in &mut self.tracks {
+                    track.resume(self.rendered_frames);
+                }
+            }
             Command::StopAll => {
                 self.pending.fill(None);
                 self.tracks.iter_mut().for_each(Track::stop);
@@ -109,9 +122,13 @@ impl Engine {
             Command::MasterVolume(volume) => self.target_master_volume = volume.clamp(0.0, 1.0),
             Command::Monitor(enabled) => self.monitor = enabled,
             Command::Tempo(tempo) => {
+                let previous = self.clock.tempo;
                 self.clock.configure(tempo);
-                if !self.clock.tempo.quantize {
+                if previous.quantize != self.clock.tempo.quantize
+                    || previous.record_bars != self.clock.tempo.record_bars
+                {
                     self.pending.fill(None);
+                    self.recording_too_long.fill(false);
                 }
                 self.effects
                     .configure(self.effects_config, self.clock.tempo.bpm);
@@ -121,22 +138,77 @@ impl Engine {
                 self.effects
                     .configure(self.effects_config, self.clock.tempo.bpm);
             }
-            Command::Compensation(ms) => {
+            Command::Compensation { automatic, ms } => {
                 self.compensation_ms = ms.min(MAX_COMPENSATION_MS);
-                let frames = (self.rate as usize * usize::from(self.compensation_ms) + 500) / 1_000;
-                for track in &mut self.tracks {
-                    track.set_latency(frames);
-                }
+                self.automatic_compensation = automatic;
+                self.update_compensation();
             }
         }
     }
 
+    pub fn set_recording_latency(&mut self, frames: usize) {
+        if self.recording_latency_frames != frames {
+            self.recording_latency_frames = frames;
+            if self.automatic_compensation {
+                self.update_compensation();
+            }
+        }
+    }
+
+    fn update_compensation(&mut self) {
+        let frames = if self.automatic_compensation {
+            self.recording_latency_frames
+        } else {
+            (self.rate as usize * usize::from(self.compensation_ms) + 500) / 1_000
+        };
+        for track in &mut self.tracks {
+            track.set_latency(frames);
+        }
+    }
+
     fn track_command(&mut self, index: usize, action: Action) {
-        let Some(track) = self.tracks.get_mut(index) else {
+        let Some(track) = self.tracks.get(index) else {
             return;
         };
+        let state = track.state();
+        self.recording_too_long[index] = false;
+        if track.timed_recording().is_some()
+            && matches!(
+                action,
+                Action::Main | Action::Record | Action::Play | Action::Overdub
+            )
+        {
+            return;
+        }
+        let tempo = self.clock.tempo;
+        if tempo.quantize && tempo.record_bars != 0 {
+            match (state, action) {
+                (State::Empty, Action::Main | Action::Record) => {
+                    let (frames, origin) = self.fixed_length(tempo.record_bars);
+                    if frames > recording_limit(self.rate) {
+                        self.recording_too_long[index] = true;
+                        return;
+                    }
+                    self.tracks[index].start_fixed(
+                        frames,
+                        tempo.record_bars,
+                        self.rendered_frames,
+                        origin,
+                    );
+                    return;
+                }
+                (State::Playing, Action::Main | Action::Overdub)
+                | (State::Stopped, Action::Overdub) => {
+                    self.tracks[index].start_overdub_pass(self.rendered_frames);
+                    return;
+                }
+                _ => (),
+            }
+        }
+
+        let track = &mut self.tracks[index];
         let pending = &mut self.pending[index];
-        let timing = match (track.state(), action) {
+        let timing = match (state, action) {
             (State::Empty, Action::Main | Action::Record) => Pending::Record,
             (State::Recording, Action::Main | Action::Record | Action::Play) => Pending::Close,
             (State::Playing, Action::Main | Action::Overdub)
@@ -144,7 +216,7 @@ impl Engine {
             (State::Overdubbing, Action::Main | Action::Overdub | Action::Play) => Pending::Close,
             _ => Pending::None,
         };
-        if self.clock.tempo.quantize && timing != Pending::None {
+        if tempo.quantize && tempo.record_bars == 0 && timing != Pending::None {
             *pending = if pending.is_some() {
                 None
             } else {
@@ -157,7 +229,33 @@ impl Engine {
             ) {
                 *pending = None;
             }
+            if matches!(action, Action::Main | Action::Play | Action::Overdub)
+                && !track.is_capturing()
+            {
+                track.align_before_resume(self.rendered_frames);
+            }
             track.apply(action);
+        }
+    }
+
+    fn fixed_length(&self, bars: u8) -> (usize, i64) {
+        let nominal_bar = self.clock.frames_for_bars(1).max(1);
+        if let Some((length, reference_bars, origin)) = self
+            .tracks
+            .iter()
+            .find_map(|track| track.reference(self.rendered_frames))
+        {
+            let reference_bars = reference_bars.map_or_else(
+                || ((length + nominal_bar / 2) / nominal_bar).max(1),
+                usize::from,
+            );
+            let frames = (length * usize::from(bars) + reference_bars / 2) / reference_bars;
+            (frames.max(1), origin)
+        } else {
+            (
+                self.clock.frames_for_bars(usize::from(bars)).max(1),
+                self.rendered_frames - self.clock.bar_position() as i64,
+            )
         }
     }
 
@@ -165,6 +263,11 @@ impl Engine {
         if self.clock.next() {
             for (track, pending) in self.tracks.iter_mut().zip(&mut self.pending) {
                 if let Some((action, _)) = pending.take() {
+                    if matches!(action, Action::Main | Action::Play | Action::Overdub)
+                        && !track.is_capturing()
+                    {
+                        track.align_before_resume(self.rendered_frames);
+                    }
                     track.apply(action);
                 }
             }
@@ -190,6 +293,7 @@ impl Engine {
         let mix = self.effects.render(mix) + signal * self.monitor_gain + self.clock.click();
         let output = limit(mix * self.master_volume);
         self.meters.output = self.meters.output.max(output.abs());
+        self.rendered_frames += 1;
         output
     }
 
@@ -202,6 +306,7 @@ impl Engine {
             pending: self
                 .pending
                 .map(|command| command.map_or(Pending::None, |(_, state)| state)),
+            recording_too_long: self.recording_too_long,
             meters,
             beat: self.clock.beat,
             beat_fraction: self.clock.beat_fraction(),
@@ -237,6 +342,7 @@ impl Engine {
             input_gain: self.target_input_gain,
             master: self.target_master_volume,
             compensation_ms: self.compensation_ms,
+            automatic_compensation: Some(self.automatic_compensation),
         };
         for (track, saved) in self.tracks.iter().zip(&mut session.tracks) {
             saved.settings = track.settings();
@@ -280,7 +386,10 @@ impl Engine {
         self.apply(Command::Effects(session.mix.effects));
         self.apply(Command::InputGain(session.mix.input_gain));
         self.apply(Command::MasterVolume(session.mix.master));
-        self.apply(Command::Compensation(session.mix.compensation_ms));
+        self.apply(Command::Compensation {
+            automatic: session.mix.uses_automatic_compensation(),
+            ms: session.mix.compensation_ms,
+        });
         Ok(())
     }
 }

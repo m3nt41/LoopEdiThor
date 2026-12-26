@@ -1,5 +1,5 @@
 use super::waveform::{Peak, Preview, Waveform};
-use crate::session::{SavedTrack, TrackSettings};
+use crate::session::{LoopSync, SavedTrack, TrackSettings};
 
 const PAGE_FRAMES: usize = 256;
 
@@ -34,6 +34,7 @@ pub(crate) struct Snapshot {
     pub position: usize,
     pub can_undo: bool,
     pub finishing: bool,
+    pub timed: Option<(usize, usize)>,
     pub waveform: Waveform,
 }
 
@@ -151,11 +152,25 @@ pub(super) struct Track {
     dub_latency: usize,
     dub_skip: usize,
     dub_tail: usize,
+    fixed_take: Option<FixedTake>,
+    dub_remaining: Option<usize>,
+    sync: Option<PlaySync>,
 }
 
 struct Take {
     skip: usize,
     written: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PlaySync {
+    sample_zero: i64,
+    timing: LoopSync,
+}
+
+struct FixedTake {
+    frames: usize,
+    sync: PlaySync,
 }
 
 impl Track {
@@ -189,6 +204,9 @@ impl Track {
             dub_latency: 0,
             dub_skip: 0,
             dub_tail: 0,
+            fixed_take: None,
+            dub_remaining: None,
+            sync: None,
         }
     }
 
@@ -230,6 +248,9 @@ impl Track {
                 self.preview = Preview::default();
                 self.take = None;
                 self.dub_tail = 0;
+                self.fixed_take = None;
+                self.dub_remaining = None;
+                self.sync = None;
             }
             Action::Undo => {
                 if self.can_undo {
@@ -239,6 +260,7 @@ impl Track {
                     self.preview.dirty = true;
                     self.can_undo = false;
                     self.dub_tail = 0;
+                    self.dub_remaining = None;
                     if self.state == State::Overdubbing {
                         self.state = State::Playing;
                     }
@@ -249,10 +271,73 @@ impl Track {
         }
     }
 
-    pub fn resume(&mut self) {
+    pub fn align_before_resume(&mut self, now: i64) {
+        if self.state == State::Stopped
+            && let Some(sync) = self.sync
+        {
+            let position = (now - sync.sample_zero).rem_euclid(self.frames as i64) as usize;
+            if position != self.position {
+                self.smooth_transition();
+                self.position = position;
+            }
+        }
+    }
+
+    pub fn resume(&mut self, now: i64) {
         if self.state == State::Stopped {
+            self.align_before_resume(now);
             self.state = State::Playing;
         }
+    }
+
+    pub fn reference(&self, now: i64) -> Option<(usize, Option<u8>, i64)> {
+        if self.muted || !matches!(self.state, State::Playing | State::Overdubbing) {
+            return None;
+        }
+        let (bars, bar_zero) = self
+            .sync
+            .map_or((None, now - self.position as i64), |sync| {
+                (
+                    Some(sync.timing.bars),
+                    sync.sample_zero - sync.timing.phase_frames as i64,
+                )
+            });
+        Some((self.frames, bars, bar_zero))
+    }
+
+    pub fn start_fixed(&mut self, frames: usize, bars: u8, now: i64, bar_zero: i64) {
+        self.start_recording();
+        self.fixed_take = Some(FixedTake {
+            frames,
+            sync: PlaySync {
+                sample_zero: now,
+                timing: LoopSync {
+                    bars,
+                    phase_frames: (now - bar_zero).rem_euclid(frames as i64) as usize,
+                },
+            },
+        });
+    }
+
+    pub fn start_overdub_pass(&mut self, now: i64) {
+        if self.is_capturing() {
+            return;
+        }
+        self.align_before_resume(now);
+        self.begin_overdub();
+        if self.state == State::Overdubbing {
+            self.dub_remaining = Some(self.frames);
+        }
+    }
+
+    pub fn timed_recording(&self) -> Option<(usize, usize)> {
+        self.fixed_take
+            .as_ref()
+            .map(|take| (self.frames, take.frames))
+            .or_else(|| {
+                self.dub_remaining
+                    .map(|remaining| (self.frames - remaining, self.frames))
+            })
     }
 
     pub fn stop(&mut self) {
@@ -268,7 +353,11 @@ impl Track {
         if self.state == State::Recording {
             self.frames += 1;
             self.capture(input);
-            if self.frames == self.max_frames {
+            let limit = self
+                .fixed_take
+                .as_ref()
+                .map_or(self.max_frames, |take| take.frames);
+            if self.frames == limit {
                 self.finish_recording(State::Playing);
             }
             return self.finish_sample(0.0);
@@ -295,6 +384,12 @@ impl Track {
                 self.position = 0;
             }
         }
+        if let Some(remaining) = &mut self.dub_remaining {
+            *remaining -= 1;
+            if *remaining == 0 {
+                self.finish_overdub(State::Playing);
+            }
+        }
         self.finish_sample(sample)
     }
 
@@ -306,6 +401,7 @@ impl Track {
             position: self.position,
             can_undo: self.can_undo,
             finishing: (self.take.is_some() && self.state != State::Recording) || self.dub_tail > 0,
+            timed: self.timed_recording(),
             waveform: self.preview.visible,
         }
     }
@@ -326,11 +422,13 @@ impl Track {
         self.overdub_written = false;
         self.dub_latency = self.latency;
         self.dub_skip = self.latency;
+        self.dub_remaining = None;
         self.state = State::Overdubbing;
     }
 
     fn finish_overdub(&mut self, state: State) {
         self.dub_tail = self.dub_latency;
+        self.dub_remaining = None;
         self.state = state;
     }
 
@@ -343,6 +441,11 @@ impl Track {
     }
 
     fn finish_recording(&mut self, state: State) {
+        self.sync = self
+            .fixed_take
+            .take()
+            .filter(|take| take.frames == self.frames)
+            .map(|take| take.sync);
         self.state = if self.frames == 0 {
             State::Empty
         } else {
@@ -435,6 +538,7 @@ impl Track {
             volume: self.volume,
             muted: self.muted,
             playing: self.state == State::Playing,
+            sync: self.sync.map(|sync| sync.timing),
         }
     }
 
@@ -444,6 +548,9 @@ impl Track {
 
     pub fn interrupt(&mut self) {
         self.stop();
+        if self.frames != self.available() {
+            self.sync = None;
+        }
         self.frames = self.available();
         self.take = None;
         self.dub_tail = 0;
@@ -489,5 +596,19 @@ impl Track {
         } else {
             State::Stopped
         };
+        if let Some(timing) = saved.settings.sync {
+            let phase_frames =
+                ((timing.phase_frames * frames + source.len() / 2) / source.len()) % frames;
+            self.sync = Some(PlaySync {
+                sample_zero: phase_frames as i64,
+                timing: LoopSync {
+                    phase_frames,
+                    ..timing
+                },
+            });
+            if saved.settings.playing {
+                self.position = (frames - phase_frames) % frames;
+            }
+        }
     }
 }

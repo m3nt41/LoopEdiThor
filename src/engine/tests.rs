@@ -1,10 +1,49 @@
 use super::{Action, Command, Engine, Pending, State, TRACK_COUNT, Tempo, recording_limit};
-use crate::session::Session;
+use crate::session::{LoopSync, Session};
+
+#[test]
+fn automatic_latency_places_the_heard_first_beat_at_the_start_of_a_quantized_loop() {
+    let mut engine = unity_engine(1_000);
+    engine.set_recording_latency(46);
+    engine.apply(Command::Tempo(Tempo {
+        quantize: true,
+        record_bars: 0,
+        ..Tempo::default()
+    }));
+    engine.render(None);
+    command(&mut engine, 0, Action::Record);
+    for _ in 1..2_000 {
+        engine.render(Some(0.0));
+    }
+    for frame in 0..2_046 {
+        if frame == 100 {
+            command(&mut engine, 0, Action::Main);
+        }
+        // A later estimate belongs to the next take, not the one already recording.
+        if frame == 400 {
+            engine.set_recording_latency(65);
+        }
+        let input = match frame {
+            46 => 0.7,
+            2_045 => 0.3,
+            _ => 0.0,
+        };
+        engine.render(Some(input));
+    }
+    let session = engine.recover();
+    let samples = &session.tracks[0].samples;
+    assert_eq!(samples.len(), 2_000);
+    assert_eq!((samples[0], samples[1], samples[1_999]), (0.7, 0.0, 0.3));
+    assert!(session.mix.uses_automatic_compensation());
+}
 
 #[test]
 fn latency_compensation_aligns_initial_take_and_preserves_the_tail() {
     let mut engine = unity_engine(1_000);
-    engine.apply(Command::Compensation(3));
+    engine.apply(Command::Compensation {
+        automatic: false,
+        ms: 3,
+    });
     command(&mut engine, 0, Action::Record);
     for sample in [-0.8, -0.8, -0.8, 0.1, 0.2, 0.3] {
         engine.render(Some(sample));
@@ -25,7 +64,10 @@ fn compensated_overdub_writes_at_the_original_playhead() {
     let mut engine = unity_engine(1_000);
     record(&mut engine, 0, 8, 0.2);
     command(&mut engine, 0, Action::Main);
-    engine.apply(Command::Compensation(3));
+    engine.apply(Command::Compensation {
+        automatic: false,
+        ms: 3,
+    });
     engine.render(None);
     command(&mut engine, 0, Action::Overdub);
     for sample in [-0.9, -0.9, -0.9, 0.1] {
@@ -189,6 +231,7 @@ fn quantized_first_take_starts_and_closes_on_bar_samples() {
     let mut engine = unity_engine(1_000);
     engine.apply(Command::Tempo(Tempo {
         quantize: true,
+        record_bars: 0,
         ..Tempo::default()
     }));
     engine.render(None);
@@ -218,6 +261,7 @@ fn transport_stop_cancels_queued_capture_and_click_is_not_recorded() {
     engine.apply(Command::Tempo(Tempo {
         metronome: true,
         quantize: true,
+        record_bars: 0,
         ..Tempo::default()
     }));
     engine.render(None);
@@ -242,6 +286,140 @@ fn transport_stop_cancels_queued_capture_and_click_is_not_recorded() {
     for _ in 0..512 {
         assert_eq!(engine.render(None), 0.0);
     }
+}
+
+#[test]
+fn fixed_take_starts_immediately_while_playing_and_closes_on_the_same_phase() {
+    let mut engine = unity_engine(1_000);
+    record(&mut engine, 0, 2_000, 0.2);
+    command(&mut engine, 0, Action::Main);
+    for _ in 0..1_000 {
+        engine.render(None);
+    }
+    engine.set_recording_latency(25);
+    engine.apply(Command::Tempo(Tempo {
+        quantize: true,
+        ..Tempo::default()
+    }));
+    command(&mut engine, 1, Action::Record);
+    let armed = engine.snapshot();
+    assert_eq!(armed.tracks[1].state, State::Recording);
+    assert_eq!(armed.pending[1], Pending::None);
+    assert_eq!(armed.tracks[1].timed, Some((0, 2_000)));
+
+    for frame in 0..2_025 {
+        let input = match frame {
+            25 => 0.6,
+            1_025 => 0.3,
+            2_024 => 0.1,
+            _ => 0.0,
+        };
+        let output = engine.render(Some(input));
+        if frame < 2_000 {
+            near(output, 0.2);
+        }
+        if frame == 1_998 {
+            assert_eq!(engine.snapshot().tracks[1].state, State::Recording);
+        }
+        if frame == 1_999 {
+            let closed = engine.snapshot();
+            assert_eq!(closed.tracks[1].state, State::Playing);
+            assert_eq!(closed.tracks[0].position, 1_000);
+            assert_eq!(closed.tracks[1].position, 0);
+        }
+    }
+    let session = engine.recover();
+    assert_eq!(
+        session.tracks[1].settings.sync,
+        Some(LoopSync {
+            bars: 1,
+            phase_frames: 1_000
+        })
+    );
+    let samples = &session.tracks[1].samples;
+    assert_eq!(samples.len(), 2_000);
+    assert_eq!(
+        (samples[0], samples[1_000], samples[1_999]),
+        (0.6, 0.3, 0.1)
+    );
+}
+
+#[test]
+fn synchronized_tracks_rejoin_the_current_phase_after_open_and_resume() {
+    let mut session = Session::allocate("Fase".into(), 1_000, [2_000, 2_000, 0, 0, 0]);
+    session.tracks[0].settings.playing = true;
+    session.tracks[0].settings.sync = Some(LoopSync {
+        bars: 1,
+        phase_frames: 0,
+    });
+    session.tracks[1].settings.sync = Some(LoopSync {
+        bars: 1,
+        phase_frames: 250,
+    });
+    let mut engine = unity_engine(1_000);
+    engine.restore(&session).unwrap();
+    for _ in 0..650 {
+        engine.render(None);
+    }
+    command(&mut engine, 1, Action::Play);
+    let tracks = engine.snapshot().tracks;
+    assert_eq!((tracks[0].position, tracks[1].position), (650, 400));
+    command(&mut engine, 1, Action::Stop);
+    for _ in 0..100 {
+        engine.render(None);
+    }
+    engine.apply(Command::PlayAll);
+    let tracks = engine.snapshot().tracks;
+    assert_eq!((tracks[0].position, tracks[1].position), (750, 500));
+}
+
+#[test]
+fn synchronized_overdub_starts_now_and_captures_one_pass_including_its_tail() {
+    let mut engine = unity_engine(1_000);
+    record(&mut engine, 0, 8, 0.2);
+    command(&mut engine, 0, Action::Main);
+    for _ in 0..3 {
+        engine.render(None);
+    }
+    engine.set_recording_latency(2);
+    engine.apply(Command::Tempo(Tempo {
+        quantize: true,
+        ..Tempo::default()
+    }));
+    command(&mut engine, 0, Action::Overdub);
+    assert_eq!(engine.snapshot().tracks[0].timed, Some((0, 8)));
+
+    for frame in 0..8 {
+        engine.render(Some(if frame < 2 { -0.9 } else { 0.1 }));
+    }
+    let finished = engine.snapshot().tracks[0];
+    assert_eq!(
+        (finished.state, finished.position, finished.finishing),
+        (State::Playing, 3, true)
+    );
+    engine.render(Some(0.1));
+    engine.render(Some(0.1));
+    assert!(!engine.snapshot().tracks[0].finishing);
+    let session = engine.recover();
+    for &sample in &session.tracks[0].samples {
+        near(sample, 0.3);
+    }
+}
+
+#[test]
+fn fixed_length_above_capacity_leaves_the_track_empty() {
+    let mut engine = unity_engine(1_000);
+    engine.apply(Command::Tempo(Tempo {
+        bpm: 40,
+        beats: 7,
+        record_bars: 8,
+        quantize: true,
+        ..Tempo::default()
+    }));
+    command(&mut engine, 0, Action::Main);
+    let snapshot = engine.snapshot();
+    assert!(snapshot.recording_too_long[0]);
+    assert_eq!(snapshot.tracks[0].state, State::Empty);
 }
 
 #[test]

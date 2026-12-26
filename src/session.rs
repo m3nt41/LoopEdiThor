@@ -24,6 +24,8 @@ pub(crate) struct MixSettings {
     pub input_gain: f32,
     pub master: f32,
     pub compensation_ms: u16,
+    #[serde(default)]
+    pub automatic_compensation: Option<bool>,
 }
 
 impl Default for MixSettings {
@@ -34,11 +36,17 @@ impl Default for MixSettings {
             input_gain: 1.0,
             master: 0.8,
             compensation_ms: 0,
+            automatic_compensation: Some(true),
         }
     }
 }
 
 impl MixSettings {
+    pub fn uses_automatic_compensation(self) -> bool {
+        self.automatic_compensation
+            .unwrap_or(self.compensation_ms == 0)
+    }
+
     fn normalized(self) -> Result<Self> {
         if !self.input_gain.is_finite() || !self.master.is_finite() {
             return Err("La sesión contiene parámetros de ganancia inválidos.".into());
@@ -49,6 +57,7 @@ impl MixSettings {
             input_gain: self.input_gain.clamp(0.0, 2.0),
             master: self.master.clamp(0.0, 1.0),
             compensation_ms: self.compensation_ms.min(MAX_COMPENSATION_MS),
+            automatic_compensation: self.automatic_compensation,
         })
     }
 }
@@ -59,6 +68,14 @@ pub(crate) struct TrackSettings {
     pub muted: bool,
     #[serde(skip)]
     pub playing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<LoopSync>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LoopSync {
+    pub bars: u8,
+    pub phase_frames: usize,
 }
 
 impl Default for TrackSettings {
@@ -67,6 +84,7 @@ impl Default for TrackSettings {
             volume: 1.0,
             muted: false,
             playing: false,
+            sync: None,
         }
     }
 }
@@ -178,6 +196,10 @@ impl Session {
             }
             track.settings = TrackSettings {
                 volume: info.settings.volume.clamp(0.0, 1.0),
+                sync: info
+                    .settings
+                    .sync
+                    .filter(|sync| (1..=8).contains(&sync.bars) && sync.phase_frames < info.frames),
                 ..info.settings
             };
             if info.frames == 0 {
@@ -239,12 +261,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_sessions_preserve_a_nonzero_manual_latency_setting() {
+        let mut value = serde_json::to_value(MixSettings::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("automatic_compensation");
+        let legacy: MixSettings = serde_json::from_value(value.clone()).unwrap();
+        assert!(legacy.uses_automatic_compensation());
+        value["compensation_ms"] = 42.into();
+        let legacy: MixSettings = serde_json::from_value(value).unwrap();
+        assert!(!legacy.uses_automatic_compensation());
+        assert_eq!(legacy.compensation_ms, 42);
+    }
+
+    #[test]
     fn round_trips_wavs_and_settings_and_atomically_replaces_a_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sesión.loopedithor");
         let mut session = Session::allocate("Sesión".into(), 48_000, [3, 0, 4, 0, 0]);
         session.mix.tempo.bpm = 129;
         session.mix.tempo.metronome_level = 67;
+        session.mix.tempo.record_bars = 4;
         session.mix.effects.delay_on = true;
         session.mix.compensation_ms = 42;
         session.tracks[0].samples.copy_from_slice(&[-0.2, 0.3, 1.5]);
@@ -252,6 +290,10 @@ mod tests {
             volume: 0.42,
             muted: true,
             playing: true,
+            sync: Some(LoopSync {
+                bars: 1,
+                phase_frames: 1,
+            }),
         };
         session.save(&path).unwrap();
         session.name = "Reemplazo".into();
