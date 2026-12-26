@@ -3,12 +3,14 @@
 mod app;
 mod audio;
 mod engine;
+mod layout;
+mod panel;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 475.0])
-            .with_min_inner_size([820.0, 410.0]),
+            .with_inner_size(layout::BASE_SIZE)
+            .with_min_inner_size(layout::MIN_SIZE),
         ..Default::default()
     };
     eframe::run_native(

@@ -216,3 +216,44 @@ fn input_gain_preserves_headroom_until_the_final_mix() {
     command(&mut engine, 0, Action::SetVolume(0.5));
     near(engine.render(None), 0.6);
 }
+
+#[test]
+fn waveform_tracks_recorded_peaks_overdub_undo_and_clear() {
+    let mut engine = unity_engine(100);
+    command(&mut engine, 0, Action::Record);
+    for (frames, sample) in [(256, -0.25), (256, 0.15), (15, -0.4)] {
+        for _ in 0..frames {
+            engine.render(Some(sample));
+        }
+    }
+    engine.update_waveforms(2);
+    assert!(engine.snapshot().tracks[0].waveform.columns().is_empty());
+    engine.update_waveforms(8);
+    let original = engine.snapshot().tracks[0].waveform;
+    assert_eq!(original.columns().len(), 3);
+    near(original.columns()[0].low, -0.25);
+    near(original.columns()[1].high, 0.15);
+    near(original.columns()[2].low, -0.4);
+
+    command(&mut engine, 0, Action::Main);
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..256 {
+        engine.render(Some(0.25));
+    }
+    engine.update_waveforms(16);
+    near(engine.snapshot().tracks[0].waveform.columns()[0].low, 0.0);
+    command(&mut engine, 0, Action::Undo);
+    engine.update_waveforms(16);
+    assert_eq!(
+        engine.snapshot().tracks[0].waveform.columns(),
+        original.columns()
+    );
+
+    command(&mut engine, 0, Action::Clear);
+    engine.update_waveforms(16);
+    assert!(engine.snapshot().tracks[0].waveform.columns().is_empty());
+    record(&mut engine, 0, 3, 0.2);
+    engine.update_waveforms(16);
+    near(engine.snapshot().tracks[0].waveform.columns()[0].high, 0.2);
+    near(engine.snapshot().tracks[0].waveform.columns()[0].low, 0.0);
+}

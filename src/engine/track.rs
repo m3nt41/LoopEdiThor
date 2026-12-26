@@ -1,3 +1,5 @@
+use super::waveform::{Peak, Preview, Waveform};
+
 const PAGE_FRAMES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub(crate) struct Snapshot {
     pub frames: usize,
     pub position: usize,
     pub can_undo: bool,
+    pub waveform: Waveform,
 }
 
 // Each page has two slots. A new overdub copies a page only on its first write.
@@ -38,6 +41,8 @@ struct Clip {
     pages: Box<[[[f32; PAGE_FRAMES]; 2]]>,
     live: Box<[bool]>,
     before_overdub: Box<[bool]>,
+    peaks: Box<[[Peak; 2]]>,
+    dirty_page: Option<usize>,
 }
 
 impl Clip {
@@ -47,6 +52,8 @@ impl Clip {
             pages: vec![[[0.0; PAGE_FRAMES]; 2]; pages].into_boxed_slice(),
             live: vec![false; pages].into_boxed_slice(),
             before_overdub: vec![false; pages].into_boxed_slice(),
+            peaks: vec![[Peak::default(); 2]; pages].into_boxed_slice(),
+            dirty_page: None,
         }
     }
 
@@ -57,16 +64,27 @@ impl Clip {
 
     fn record(&mut self, frame: usize, sample: f32) {
         let page = frame / PAGE_FRAMES;
-        self.pages[page][usize::from(self.live[page])][frame % PAGE_FRAMES] = sample;
+        let slot = usize::from(self.live[page]);
+        let offset = frame % PAGE_FRAMES;
+        self.pages[page][slot][offset] = sample;
+        if offset == 0 {
+            self.peaks[page][slot] = Peak::default();
+        }
+        self.peaks[page][slot].add(sample);
     }
 
     fn begin_overdub(&mut self, frames: usize) {
+        self.refresh_peak(frames);
         let pages = frames.div_ceil(PAGE_FRAMES);
         self.before_overdub[..pages].copy_from_slice(&self.live[..pages]);
     }
 
-    fn overdub(&mut self, frame: usize, sample: f32) {
+    fn overdub(&mut self, frame: usize, sample: f32, frames: usize) {
         let page = frame / PAGE_FRAMES;
+        if self.dirty_page != Some(page) {
+            self.refresh_peak(frames);
+            self.dirty_page = Some(page);
+        }
         let live = usize::from(self.live[page]);
         if self.live[page] == self.before_overdub[page] {
             self.pages[page][1 - live] = self.pages[page][live];
@@ -76,7 +94,24 @@ impl Clip {
     }
 
     fn undo(&mut self) {
+        self.dirty_page = None;
         std::mem::swap(&mut self.live, &mut self.before_overdub);
+    }
+
+    fn refresh_peak(&mut self, frames: usize) {
+        if let Some(page) = self.dirty_page.take() {
+            let slot = usize::from(self.live[page]);
+            let len = (frames - page * PAGE_FRAMES).min(PAGE_FRAMES);
+            let mut peak = Peak::default();
+            for &sample in &self.pages[page][slot][..len] {
+                peak.add(sample);
+            }
+            self.peaks[page][slot] = peak;
+        }
+    }
+
+    fn peak(&self, page: usize) -> Peak {
+        self.peaks[page][usize::from(self.live[page])]
     }
 }
 
@@ -95,6 +130,7 @@ pub(super) struct Track {
     last_sample: f32,
     transition_from: f32,
     transition_left: usize,
+    preview: Preview,
 }
 
 impl Track {
@@ -114,6 +150,7 @@ impl Track {
             last_sample: 0.0,
             transition_from: 0.0,
             transition_left: 0,
+            preview: Preview::default(),
         }
     }
 
@@ -149,11 +186,15 @@ impl Track {
                 self.gain = 0.0;
                 self.can_undo = false;
                 self.state = State::Empty;
+                self.clip.dirty_page = None;
+                self.preview = Preview::default();
             }
             Action::Undo => {
                 if self.can_undo {
                     self.smooth_transition();
                     self.clip.undo();
+                    self.preview = Preview::default();
+                    self.preview.dirty = true;
                     self.can_undo = false;
                     if self.state == State::Overdubbing {
                         self.state = State::Playing;
@@ -182,6 +223,7 @@ impl Track {
     pub fn render(&mut self, input: Option<f32>) -> f32 {
         if self.state == State::Recording {
             self.clip.record(self.frames, input.unwrap_or(0.0));
+            self.preview.dirty = true;
             self.frames += 1;
             if self.frames == self.max_frames {
                 self.finish_recording(State::Playing);
@@ -207,7 +249,8 @@ impl Track {
                     self.overdub_written = true;
                     self.can_undo = true;
                 }
-                self.clip.overdub(self.position, input);
+                self.clip.overdub(self.position, input, self.frames);
+                self.preview.dirty = true;
             }
             self.position += 1;
             if self.position == self.frames {
@@ -224,7 +267,16 @@ impl Track {
             frames: self.frames,
             position: self.position,
             can_undo: self.can_undo,
+            waveform: self.preview.visible,
         }
+    }
+
+    pub fn update_waveform(&mut self, budget: usize) {
+        self.clip.refresh_peak(self.frames);
+        self.preview
+            .update(self.frames.div_ceil(PAGE_FRAMES), budget, |page| {
+                self.clip.peak(page)
+            });
     }
 
     fn begin_overdub(&mut self) {

@@ -7,11 +7,12 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::{
-    Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, FromSample, OutputCallbackInfo, Sample, SampleFormat, SizedSample, Stream,
+    StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -35,9 +36,16 @@ pub(crate) enum Event {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Telemetry {
+    pub engine: Snapshot,
+    pub output_latency_ms: Option<f32>,
+    pub render_load: Option<f32>,
+}
+
 pub(crate) struct Audio {
     pub commands: Producer<Command>,
-    pub snapshots: Consumer<Snapshot>,
+    pub snapshots: Consumer<Telemetry>,
     pub events: Receiver<Event>,
     _shutdown: Sender<()>,
 }
@@ -63,7 +71,7 @@ impl Audio {
 
 fn run_devices(
     commands: Consumer<Command>,
-    snapshots: Producer<Snapshot>,
+    snapshots: Producer<Telemetry>,
     events: Sender<Event>,
     shutdown: Receiver<()>,
 ) {
@@ -115,7 +123,7 @@ macro_rules! build_stream {
 
 fn open_devices(
     commands: Consumer<Command>,
-    snapshots: Producer<Snapshot>,
+    snapshots: Producer<Telemetry>,
     errors: &Arc<AtomicU8>,
 ) -> Result<(Stream, Stream, DeviceInfo), String> {
     let host = cpal::default_host();
@@ -172,6 +180,9 @@ fn open_devices(
             engine: Engine::new(output_rate),
             commands,
             snapshots,
+            output_rate,
+            frames_since_snapshot: 0,
+            render_load: 0.0,
         },
         Arc::clone(errors),
     )?;
@@ -225,7 +236,10 @@ struct Render {
     overflow: Arc<AtomicBool>,
     engine: Engine,
     commands: Consumer<Command>,
-    snapshots: Producer<Snapshot>,
+    snapshots: Producer<Telemetry>,
+    output_rate: u32,
+    frames_since_snapshot: usize,
+    render_load: f32,
 }
 
 fn build_output<T: SizedSample + FromSample<f32>>(
@@ -239,12 +253,12 @@ fn build_output<T: SizedSample + FromSample<f32>>(
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info| {
                 if failed.load(Ordering::Relaxed) != 0 {
                     data.fill(T::EQUILIBRIUM);
                     return;
                 }
-                render.output(data, channels);
+                render.output(data, channels, info);
             },
             move |_| {
                 errors.fetch_or(OUTPUT_FAILED, Ordering::Relaxed);
@@ -255,20 +269,46 @@ fn build_output<T: SizedSample + FromSample<f32>>(
 }
 
 impl Render {
-    fn output<T: Sample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize) {
+    fn output<T: Sample + FromSample<f32>>(
+        &mut self,
+        data: &mut [T],
+        channels: usize,
+        info: &OutputCallbackInfo,
+    ) {
+        let started = Instant::now();
+        let mut command_handled = false;
         for _ in 0..MAX_COMMANDS_PER_BLOCK {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
             self.engine.apply(command);
+            command_handled = true;
         }
         self.capture
             .begin_block(self.overflow.swap(false, Ordering::Relaxed));
         for frame in data.chunks_mut(channels) {
             frame.fill(T::from_sample(self.engine.render(self.capture.next())));
         }
-        if self.snapshots.slots() > 0 {
-            let _ = self.snapshots.push(self.engine.snapshot());
+        let frames = data.len() / channels;
+        self.engine.update_waveforms(frames);
+        let block_seconds = frames.max(1) as f32 / self.output_rate as f32;
+        let load = started.elapsed().as_secs_f32() / block_seconds;
+        self.render_load += (load - self.render_load) * 0.08;
+        self.frames_since_snapshot = self.frames_since_snapshot.saturating_add(frames);
+        if (command_handled || self.frames_since_snapshot >= self.output_rate as usize / 90)
+            && self.snapshots.slots() > 0
+        {
+            let times = info.timestamp();
+            let output_latency_ms = times
+                .playback
+                .duration_since(&times.callback)
+                .map(|duration| duration.as_secs_f32() * 1_000.0);
+            let _ = self.snapshots.push(Telemetry {
+                engine: self.engine.snapshot(),
+                output_latency_ms,
+                render_load: Some(self.render_load),
+            });
+            self.frames_since_snapshot = 0;
         }
     }
 }

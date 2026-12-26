@@ -1,4 +1,5 @@
 mod track;
+mod waveform;
 
 use track::Track;
 pub(crate) use track::{Action, Snapshot as TrackSnapshot, State};
@@ -108,6 +109,13 @@ impl Engine {
         Snapshot {
             tracks: std::array::from_fn(|index| self.tracks[index].snapshot()),
             meters,
+        }
+    }
+
+    pub fn update_waveforms(&mut self, frames_in_block: usize) {
+        let pages_per_track = (frames_in_block / 2).clamp(1, 512);
+        for track in &mut self.tracks {
+            track.update_waveform(pages_per_track);
         }
     }
 }
