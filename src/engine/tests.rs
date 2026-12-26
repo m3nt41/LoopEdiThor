@@ -1,0 +1,218 @@
+use super::{Action, Command, Engine, State, TRACK_COUNT, recording_limit};
+
+fn command(engine: &mut Engine, index: usize, action: Action) {
+    engine.apply(Command::Track(index, action));
+}
+
+fn unity_engine(rate: u32) -> Engine {
+    let mut engine = Engine::new(rate);
+    engine.apply(Command::MasterVolume(1.0));
+    engine
+}
+
+fn record(engine: &mut Engine, index: usize, frames: usize, value: f32) {
+    command(engine, index, Action::Record);
+    for _ in 0..frames {
+        engine.render(Some(value));
+    }
+}
+
+fn near(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() < 0.000_01,
+        "{actual} != {expected}"
+    );
+}
+
+#[test]
+fn main_action_records_wraps_overdubs_and_resumes() {
+    let mut engine = unity_engine(100);
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Recording);
+    for sample in [0.1, 0.2, 0.3, 0.1] {
+        near(engine.render(Some(sample)), 0.0);
+    }
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
+    for sample in [0.1, 0.2, 0.3, 0.1, 0.1, 0.2] {
+        near(engine.render(None), sample);
+    }
+    assert_eq!(engine.snapshot().tracks[0].position, 2);
+
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Overdubbing);
+    engine.render(Some(0.05));
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
+    command(&mut engine, 0, Action::Stop);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Stopped);
+    near(engine.render(None), 0.0);
+    command(&mut engine, 0, Action::Main);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
+    near(engine.render(None), 0.1);
+    near(engine.render(None), 0.1);
+    near(engine.render(None), 0.2);
+    near(engine.render(None), 0.35);
+}
+
+#[test]
+fn mixes_five_independent_tracks_with_volume_mute_and_transport() {
+    let mut engine = unity_engine(100);
+    for index in 0..TRACK_COUNT {
+        record(&mut engine, index, 4 + index, 0.03 * (index + 1) as f32);
+        command(&mut engine, index, Action::Stop);
+    }
+    let stopped = engine.snapshot().tracks;
+    for (index, track) in stopped.iter().enumerate() {
+        assert_eq!(track.state, State::Stopped);
+        assert_eq!(track.frames, 4 + index);
+    }
+    engine.apply(Command::PlayAll);
+    near(engine.render(None), 0.45);
+    command(&mut engine, 0, Action::ToggleMute);
+    command(&mut engine, 1, Action::SetVolume(0.5));
+    near(engine.render(None), 0.39);
+    let muted = engine.snapshot().tracks[0];
+    assert!(muted.muted);
+    assert_eq!(muted.state, State::Playing);
+    assert_eq!(muted.position, 2);
+    engine.apply(Command::StopAll);
+    near(engine.render(None), 0.0);
+    assert!(
+        engine
+            .snapshot()
+            .tracks
+            .iter()
+            .all(|track| track.state == State::Stopped)
+    );
+}
+
+#[test]
+fn undo_restores_only_the_latest_overdub_across_pages_and_wraps() {
+    let mut engine = unity_engine(100);
+    let frames = 555;
+    record(&mut engine, 0, frames, 0.1);
+    command(&mut engine, 0, Action::Record);
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..frames {
+        engine.render(Some(0.1));
+    }
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..frames - 70 {
+        near(engine.render(None), 0.2);
+    }
+
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..350 {
+        engine.render(Some(0.3));
+    }
+    command(&mut engine, 0, Action::Overdub);
+    let mut changed = 0;
+    for _ in 0..frames {
+        if engine.render(None) > 0.4 {
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 350);
+    assert!(engine.snapshot().tracks[0].can_undo);
+
+    // An overdub without new input must leave the last recorded take undoable.
+    command(&mut engine, 0, Action::Overdub);
+    engine.render(None);
+    command(&mut engine, 0, Action::Undo);
+    assert!(!engine.snapshot().tracks[0].can_undo);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Playing);
+    engine.render(None);
+    for _ in 0..frames {
+        near(engine.render(None), 0.2);
+    }
+
+    command(&mut engine, 0, Action::Overdub);
+    for _ in 0..frames {
+        engine.render(Some(0.15));
+    }
+    command(&mut engine, 0, Action::Overdub);
+    near(engine.render(None), 0.35);
+    command(&mut engine, 0, Action::Undo);
+    engine.render(None);
+    near(engine.render(None), 0.2);
+}
+
+#[test]
+fn recording_limit_closes_the_loop_and_clear_reuses_storage_safely() {
+    let rate = 10;
+    let mut engine = unity_engine(rate);
+    let limit = recording_limit(rate);
+    record(&mut engine, 0, limit, 0.2);
+    let track = engine.snapshot().tracks[0];
+    assert_eq!(track.frames, limit);
+    assert_eq!(track.state, State::Playing);
+    near(engine.render(None), 0.2);
+    command(&mut engine, 0, Action::Clear);
+    assert_eq!(engine.snapshot().tracks[0].state, State::Empty);
+    record(&mut engine, 0, 4, -0.15);
+    command(&mut engine, 0, Action::Record);
+    let track = engine.snapshot().tracks[0];
+    assert_eq!(track.frames, 4);
+    assert!(!track.can_undo);
+    for _ in 0..9 {
+        near(engine.render(None), -0.15);
+    }
+}
+
+#[test]
+fn ramps_start_stop_and_joins_loop_end_to_start() {
+    let mut engine = unity_engine(1_000);
+    command(&mut engine, 0, Action::Record);
+    for frame in 0..20 {
+        engine.render(Some(if frame < 10 { 0.25 } else { -0.25 }));
+    }
+    command(&mut engine, 0, Action::Record);
+    near(engine.render(None), 0.05);
+    for _ in 1..19 {
+        engine.render(None);
+    }
+    near(engine.render(None), 0.25);
+    near(engine.render(None), 0.25);
+    command(&mut engine, 0, Action::Stop);
+    near(engine.render(None), 0.2);
+    for _ in 0..4 {
+        engine.render(None);
+    }
+    near(engine.render(None), 0.0);
+}
+
+#[test]
+fn keeps_monitor_off_by_default_and_limits_a_loud_mix() {
+    let mut engine = unity_engine(100);
+    near(engine.render(Some(0.4)), 0.0);
+    near(engine.snapshot().meters.input, 0.4);
+    engine.apply(Command::Monitor(true));
+    near(engine.render(Some(0.4)), 0.4);
+    engine.apply(Command::Monitor(false));
+
+    for index in 0..TRACK_COUNT {
+        command(&mut engine, index, Action::Record);
+    }
+    for _ in 0..4 {
+        near(engine.render(Some(0.95)), 0.0);
+    }
+    for index in 0..TRACK_COUNT {
+        command(&mut engine, index, Action::Record);
+    }
+    let output = engine.render(None);
+    assert!((0.8..1.0).contains(&output));
+    near(engine.snapshot().meters.output, output);
+}
+
+#[test]
+fn input_gain_preserves_headroom_until_the_final_mix() {
+    let mut engine = unity_engine(100);
+    engine.apply(Command::InputGain(2.0));
+    record(&mut engine, 0, 4, 0.6);
+    near(engine.snapshot().meters.input, 1.2);
+
+    command(&mut engine, 0, Action::Record);
+    command(&mut engine, 0, Action::SetVolume(0.5));
+    near(engine.render(None), 0.6);
+}

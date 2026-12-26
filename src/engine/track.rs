@@ -1,0 +1,270 @@
+const PAGE_FRAMES: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum State {
+    #[default]
+    Empty,
+    Recording,
+    Playing,
+    Overdubbing,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Action {
+    Main,
+    Record,
+    Play,
+    Overdub,
+    Stop,
+    Clear,
+    Undo,
+    ToggleMute,
+    SetVolume(f32),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Snapshot {
+    pub state: State,
+    pub muted: bool,
+    pub frames: usize,
+    pub position: usize,
+    pub can_undo: bool,
+}
+
+// Each page has two slots. A new overdub copies a page only on its first write.
+// Undo swaps the slot maps, without copying audio or walking the loop.
+struct Clip {
+    pages: Box<[[[f32; PAGE_FRAMES]; 2]]>,
+    live: Box<[bool]>,
+    before_overdub: Box<[bool]>,
+}
+
+impl Clip {
+    fn new(max_frames: usize) -> Self {
+        let pages = max_frames.div_ceil(PAGE_FRAMES);
+        Self {
+            pages: vec![[[0.0; PAGE_FRAMES]; 2]; pages].into_boxed_slice(),
+            live: vec![false; pages].into_boxed_slice(),
+            before_overdub: vec![false; pages].into_boxed_slice(),
+        }
+    }
+
+    fn read(&self, frame: usize) -> f32 {
+        let page = frame / PAGE_FRAMES;
+        self.pages[page][usize::from(self.live[page])][frame % PAGE_FRAMES]
+    }
+
+    fn record(&mut self, frame: usize, sample: f32) {
+        let page = frame / PAGE_FRAMES;
+        self.pages[page][usize::from(self.live[page])][frame % PAGE_FRAMES] = sample;
+    }
+
+    fn begin_overdub(&mut self, frames: usize) {
+        let pages = frames.div_ceil(PAGE_FRAMES);
+        self.before_overdub[..pages].copy_from_slice(&self.live[..pages]);
+    }
+
+    fn overdub(&mut self, frame: usize, sample: f32) {
+        let page = frame / PAGE_FRAMES;
+        let live = usize::from(self.live[page]);
+        if self.live[page] == self.before_overdub[page] {
+            self.pages[page][1 - live] = self.pages[page][live];
+            self.live[page] = !self.live[page];
+        }
+        self.pages[page][usize::from(self.live[page])][frame % PAGE_FRAMES] += sample;
+    }
+
+    fn undo(&mut self) {
+        std::mem::swap(&mut self.live, &mut self.before_overdub);
+    }
+}
+
+pub(super) struct Track {
+    clip: Clip,
+    max_frames: usize,
+    frames: usize,
+    position: usize,
+    state: State,
+    muted: bool,
+    volume: f32,
+    gain: f32,
+    fade_frames: usize,
+    can_undo: bool,
+    overdub_written: bool,
+    last_sample: f32,
+    transition_from: f32,
+    transition_left: usize,
+}
+
+impl Track {
+    pub fn new(max_frames: usize, fade_frames: usize) -> Self {
+        Self {
+            clip: Clip::new(max_frames),
+            max_frames,
+            frames: 0,
+            position: 0,
+            state: State::Empty,
+            muted: false,
+            volume: 1.0,
+            gain: 0.0,
+            fade_frames,
+            can_undo: false,
+            overdub_written: false,
+            last_sample: 0.0,
+            transition_from: 0.0,
+            transition_left: 0,
+        }
+    }
+
+    pub fn apply(&mut self, action: Action) {
+        match action {
+            Action::Main => match self.state {
+                State::Empty => self.state = State::Recording,
+                State::Recording => self.finish_recording(State::Playing),
+                State::Playing => self.begin_overdub(),
+                State::Overdubbing | State::Stopped => self.state = State::Playing,
+            },
+            Action::Record => match self.state {
+                State::Empty => self.state = State::Recording,
+                State::Recording => self.finish_recording(State::Playing),
+                _ => (),
+            },
+            Action::Play => match self.state {
+                State::Recording => self.finish_recording(State::Playing),
+                State::Overdubbing | State::Stopped => self.state = State::Playing,
+                State::Playing => self.state = State::Stopped,
+                State::Empty => (),
+            },
+            Action::Overdub => match self.state {
+                State::Playing | State::Stopped => self.begin_overdub(),
+                State::Overdubbing => self.state = State::Playing,
+                _ => (),
+            },
+            Action::Stop => self.stop(),
+            Action::Clear => {
+                self.smooth_transition();
+                self.frames = 0;
+                self.position = 0;
+                self.gain = 0.0;
+                self.can_undo = false;
+                self.state = State::Empty;
+            }
+            Action::Undo => {
+                if self.can_undo {
+                    self.smooth_transition();
+                    self.clip.undo();
+                    self.can_undo = false;
+                    if self.state == State::Overdubbing {
+                        self.state = State::Playing;
+                    }
+                }
+            }
+            Action::ToggleMute => self.muted = !self.muted,
+            Action::SetVolume(volume) => self.volume = volume.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if self.state == State::Stopped {
+            self.state = State::Playing;
+        }
+    }
+
+    pub fn stop(&mut self) {
+        match self.state {
+            State::Recording => self.finish_recording(State::Stopped),
+            State::Playing | State::Overdubbing => self.state = State::Stopped,
+            _ => (),
+        }
+    }
+
+    pub fn render(&mut self, input: Option<f32>) -> f32 {
+        if self.state == State::Recording {
+            self.clip.record(self.frames, input.unwrap_or(0.0));
+            self.frames += 1;
+            if self.frames == self.max_frames {
+                self.finish_recording(State::Playing);
+            }
+            return self.finish_sample(0.0);
+        }
+
+        let running = matches!(self.state, State::Playing | State::Overdubbing);
+        let target = if running && !self.muted {
+            self.volume
+        } else {
+            0.0
+        };
+        self.gain = super::ramp(self.gain, target, self.fade_frames);
+        let mut sample = 0.0;
+        if running || (self.frames > 0 && self.gain > 0.0) {
+            sample = self.loop_sample() * self.gain;
+            if self.state == State::Overdubbing
+                && let Some(input) = input
+            {
+                if !self.overdub_written {
+                    self.clip.begin_overdub(self.frames);
+                    self.overdub_written = true;
+                    self.can_undo = true;
+                }
+                self.clip.overdub(self.position, input);
+            }
+            self.position += 1;
+            if self.position == self.frames {
+                self.position = 0;
+            }
+        }
+        self.finish_sample(sample)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            state: self.state,
+            muted: self.muted,
+            frames: self.frames,
+            position: self.position,
+            can_undo: self.can_undo,
+        }
+    }
+
+    fn begin_overdub(&mut self) {
+        self.overdub_written = false;
+        self.state = State::Overdubbing;
+    }
+
+    fn finish_recording(&mut self, state: State) {
+        self.state = if self.frames == 0 {
+            State::Empty
+        } else {
+            state
+        };
+    }
+
+    fn loop_sample(&self) -> f32 {
+        let sample = self.clip.read(self.position);
+        let fade = self.fade_frames.min(self.frames / 2);
+        let remaining = self.frames - self.position - 1;
+        if remaining < fade {
+            let fraction = (fade - remaining) as f32 / fade as f32;
+            sample * (1.0 - fraction) + self.clip.read(0) * fraction
+        } else {
+            sample
+        }
+    }
+
+    fn smooth_transition(&mut self) {
+        self.transition_from = self.last_sample;
+        self.transition_left = self.fade_frames;
+    }
+
+    fn finish_sample(&mut self, sample: f32) -> f32 {
+        self.last_sample = if self.transition_left == 0 {
+            sample
+        } else {
+            let fraction = self.transition_left as f32 / self.fade_frames as f32;
+            self.transition_left -= 1;
+            self.transition_from * fraction + sample * (1.0 - fraction)
+        };
+        self.last_sample
+    }
+}
