@@ -1,13 +1,16 @@
 # LoopEdiThor by m3nt41
 
-Estación de loops de escritorio para Windows con cinco pistas, formas de onda reales, sincronización al compás y efectos master.
+<img src="logo1.jpeg" width="230" alt="Logo de LoopEdiThor">
+
+Estación de loops nativa para Windows. Graba y superpone capas en cinco pistas, aísla una con **SOLO** y toca sobre la mezcla con **REC MIX**. Guarda tus proyectos localmente o exporta la mezcla y tus interpretaciones a MP3.
 
 ## Compilar y ejecutar
 
 Se necesita Rust estable para `x86_64-pc-windows-msvc`, las herramientas de compilación de C++ de Visual Studio y el SDK de Windows. Ejecuta este comando desde PowerShell en la carpeta del proyecto.
 
 ```powershell
-cargo run --release --locked
+cargo build --release --locked
+.\target\release\loopedithor.exe
 ```
 
 Si Rust se instaló en `.cargo-home` y `.rustup` dentro del proyecto, configura esas rutas primero en la misma terminal.
@@ -18,7 +21,15 @@ $env:CARGO_HOME = Join-Path $PWD '.cargo-home'
 $env:Path = "$env:CARGO_HOME\bin;$env:Path"
 ```
 
-Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelve a ejecutar los comandos desde la carpeta del proyecto. Una vez compilada, también puedes abrir `target\release\loopedithor.exe` directamente.
+Si `cargo` no encuentra `link.exe`, abre **Developer PowerShell for VS** y vuelve a ejecutar los comandos desde la carpeta del proyecto.
+
+### Acceso directo en el Escritorio
+
+Después de compilar, ejecuta este comando desde la carpeta del proyecto. Crea **LoopEdiThor** en el Escritorio de Windows con el icono del proyecto. El acceso abre la compilación de `target\release`, así que seguirá apuntando al ejecutable cuando vuelvas a compilar en la misma carpeta.
+
+```powershell
+.\scripts\Create-DesktopShortcut.ps1
+```
 
 ## Probar el audio
 
@@ -52,7 +63,7 @@ Puedes comprobar el pulso sin grabar una toma. Activa **Metrónomo**, cambia ent
 
 - El icono de guardar o `Ctrl+S` guarda un archivo `.loopedithor`. Cierra las tomas y cancela las acciones en cola antes de guardar. Puedes guardar mientras se reproducen los loops.
 - El icono de abrir o `Ctrl+O` abre una sesión local. Los loops abiertos quedan detenidos. Pulsa **Reanudar** para escucharlos.
-- El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la cuantización, la compensación, los efectos, las ganancias y el volumen y mute de cada pista. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
+- El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la duración sincronizada, la fase de las pistas, la compensación, los efectos, las ganancias y los ajustes de volumen, **SOLO** y **MUTE**. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
 - Si cambia la frecuencia de salida, el motor convierte las muestras conservando la duración siempre que quepan en el límite de la nueva frecuencia. La sesión anterior sigue abierta si falla la apertura de un archivo o de otro dispositivo.
 
 ## Grabación general y MP3
@@ -60,7 +71,13 @@ Puedes comprobar el pulso sin grabar una toma. Activa **Metrónomo**, cambia ent
 - **REC MIX** empieza a grabar los loops que suenan, los efectos y el micrófono en una sola toma. Pulsa el botón otra vez para terminar. La voz entra en la toma aunque **MONITOR** esté apagado. El metrónomo queda fuera de la mezcla digital.
 - **MP3 → Última grabación general** exporta la toma. Se conserva en memoria hasta la siguiente grabación general o hasta cerrar la aplicación. El límite es de 5 minutos a 48 kHz o menos y de 2 minutos y medio a 96 kHz.
 - **MP3 → Mezcla de pistas** exporta las pistas de la sesión, incluso si están detenidas. Respeta **SOLO**, **MUTE**, los volúmenes y los efectos. La mezcla dura lo que el loop audible más largo. Usa **REC MIX** si quieres elegir la duración o grabar cambios mientras tocas.
-- La exportación requiere `ffmpeg` con `libmp3lame` disponible en el `PATH`. Guarda la sesión como `.loopedithor` si quieres volver a editar las pistas por separado.
+- La exportación produce un MP3 mono y requiere `ffmpeg` con `libmp3lame` en el `PATH`. Guarda la sesión como `.loopedithor` si quieres volver a editar las pistas por separado.
+
+Comprueba el codificador desde PowerShell con este comando.
+
+```powershell
+ffmpeg -hide_banner -encoders | Select-String libmp3lame
+```
 
 ## Atajos
 
@@ -80,3 +97,14 @@ Los atajos musicales se suspenden al editar el nombre de la sesión.
 ## Comprobar el escalado en Windows
 
 Prueba la ventana a 1366 × 768 y 1920 × 1080 con el escalado al 100 %, 125 % y 150 %. Maximiza la ventana y vuelve a reducirla hasta que aparezca la distribución compacta. Verifica que las cinco pistas sigan en horizontal, que los botones y el pie sigan visibles y que **F11** vuelva al tamaño anterior al salir de pantalla completa. Las pruebas de geometría cubren esa matriz con espacio reservado para el título, la barra de tareas y los bordes de la ventana.
+
+## Pruebas
+
+```powershell
+cargo fmt --check
+cargo check --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+Con FFmpeg instalado, `cargo test --locked -- --include-ignored` incluye la prueba que exporta y vuelve a decodificar un MP3.
