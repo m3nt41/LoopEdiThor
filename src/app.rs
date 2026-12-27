@@ -13,8 +13,8 @@ use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 use crate::{
     audio::{Audio, Catalog, Choice, DeviceInfo, MasterTake, Options, Telemetry},
     engine::{Action, Command, EffectsConfig, Pending, State, TRACK_COUNT, Tempo, TrackSnapshot},
-    layout::{Footer, Header, Layout, Track},
-    panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
+    layout::{Footer, Header, Layout, LiveMix, Track},
+    panel::{COLORS, DIM, Fader, GREEN, INK, Icon, Keycap, RED, Style},
     session::{MAX_COMPENSATION_MS, Session},
     session_io::{self, Event as FileEvent, Mp3Source},
 };
@@ -55,6 +55,8 @@ pub(crate) struct LoopApp {
     telemetry: Telemetry,
     notice: Option<String>,
     input_gain: f32,
+    loops_volume: f32,
+    voice_volume: f32,
     master: f32,
     monitor: bool,
     volumes: [f32; TRACK_COUNT],
@@ -97,6 +99,8 @@ impl LoopApp {
             telemetry: Telemetry::default(),
             notice: None,
             input_gain: 1.0,
+            loops_volume: 1.0,
+            voice_volume: 1.0,
             master: 0.8,
             monitor: false,
             volumes: [1.0; TRACK_COUNT],
@@ -354,6 +358,7 @@ impl LoopApp {
         }
         let transport = layout.transport;
         self.transport(ui, style, transport, ready);
+        self.live_mix(ui, style, transport.balance, ready);
 
         let mut effects = self.effects;
         let defaults = EffectsConfig::default();
@@ -411,6 +416,44 @@ impl LoopApp {
             }
         }
         self.set_effects(effects);
+    }
+
+    fn live_mix(&mut self, ui: &Ui, style: Style, layout: LiveMix, ready: bool) {
+        let meters = self.telemetry.engine.meters;
+        style.recess(ui.painter(), layout.panel);
+        if let Some(value) = style.fader(
+            ui,
+            layout.loops.fader,
+            Fader {
+                label: "LOOPS",
+                hint: "Nivel de las pistas y sus efectos en la salida y en REC MIX",
+                value: self.loops_volume,
+                accent: COLORS[2],
+                enabled: ready,
+            },
+        ) && value != self.loops_volume
+            && self.send(Command::LoopsVolume(value))
+        {
+            self.loops_volume = value;
+        }
+        style.live_meter(ui, layout.loops.meter, "LOOPS", meters.loops);
+
+        if let Some(value) = style.fader(
+            ui,
+            layout.voice.fader,
+            Fader {
+                label: "VOZ",
+                hint: "Nivel de la entrada en REC MIX y en la salida con MONITOR activo",
+                value: self.voice_volume,
+                accent: COLORS[4],
+                enabled: ready,
+            },
+        ) && value != self.voice_volume
+            && self.send(Command::VoiceVolume(value))
+        {
+            self.voice_volume = value;
+        }
+        style.live_meter(ui, layout.voice.meter, "VOZ", meters.voice);
     }
 
     fn set_tempo(&mut self, tempo: Tempo) {
@@ -583,8 +626,17 @@ impl LoopApp {
 
         let progress = loop_progress(track);
         style.track_wave(p, layout.wave, &track, rate, color, progress);
-        if let Some(volume) = style.fader(ui, layout.volume, self.volumes[index], color, ready)
-            && self.send(Command::Track(index, Action::SetVolume(volume)))
+        if let Some(volume) = style.fader(
+            ui,
+            layout.volume,
+            Fader {
+                label: "VOL",
+                hint: "Volumen de pista",
+                value: self.volumes[index],
+                accent: color,
+                enabled: ready,
+            },
+        ) && self.send(Command::Track(index, Action::SetVolume(volume)))
         {
             self.volumes[index] = volume;
             self.selected = index;

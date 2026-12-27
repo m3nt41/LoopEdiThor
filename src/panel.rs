@@ -1,8 +1,8 @@
 use std::f32::consts::{PI, TAU};
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, Event, FontId, Id, Mesh, Painter, PointerButton, Pos2, Rect, Response,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::{engine::TrackSnapshot, layout::Layout};
@@ -36,6 +36,14 @@ pub(crate) struct Keycap<'a> {
     pub hint: &'a str,
     pub icon: Option<Icon>,
     pub light: Option<Color32>,
+    pub enabled: bool,
+}
+
+pub(crate) struct Fader<'a> {
+    pub label: &'a str,
+    pub hint: &'a str,
+    pub value: f32,
+    pub accent: Color32,
     pub enabled: bool,
 }
 
@@ -262,41 +270,21 @@ impl Style {
         next
     }
 
-    pub fn fader(
-        self,
-        ui: &Ui,
-        rect: Rect,
-        value: f32,
-        accent: Color32,
-        enabled: bool,
-    ) -> Option<f32> {
-        let response = interact(
-            ui,
-            rect,
-            ui.make_persistent_id("volumen"),
-            enabled,
-            Sense::click_and_drag(),
-        );
-        let y = rect.center().y;
-        let left = rect.left() + 29.0 * self.scale;
-        let right = rect.right() - 40.0 * self.scale;
-        let next = if enabled && (response.dragged() || response.clicked()) {
-            response
-                .interact_pointer_pos()
-                .map(|point| ((point.x - left) / (right - left)).clamp(0.0, 1.0))
-        } else {
-            None
-        };
-        let value = next.unwrap_or(value);
-        let handle = left + (right - left) * value;
+    pub fn fader(self, ui: &Ui, rect: Rect, spec: Fader<'_>) -> Option<f32> {
+        let id = ui.make_persistent_id(spec.hint);
+        let response = interact(ui, rect, id, spec.enabled, Sense::click_and_drag());
         let p = ui.painter();
-        p.text(
-            rect.left_center(),
-            Align2::LEFT_CENTER,
-            "VOL",
-            self.font(12.0),
-            DIM,
-        );
+        let font = self.font(12.0);
+        let label = p.layout_no_wrap(spec.label.into(), font, DIM);
+        let y = rect.center().y;
+        let left = rect.left() + (label.size().x + 7.0 * self.scale).max(29.0 * self.scale);
+        let right = rect.right() - 40.0 * self.scale;
+        let next = fader_pointer(ui, rect, id, spec.enabled)
+            .map(|point| ((point.x - left) / (right - left)).clamp(0.0, 1.0));
+        let value = next.unwrap_or(spec.value);
+        let handle = left + (right - left) * value;
+        let label_pos = rect.left_center() - vec2(0.0, label.size().y * 0.5);
+        p.galley(label_pos, label, DIM);
         p.text(
             rect.right_center(),
             Align2::RIGHT_CENTER,
@@ -314,7 +302,7 @@ impl Style {
         );
         p.line_segment(
             [pos2(left, y), pos2(handle, y)],
-            Stroke::new(3.0 * self.scale, accent),
+            Stroke::new(3.0 * self.scale, spec.accent),
         );
         bevel(
             p,
@@ -323,7 +311,7 @@ impl Style {
             [gray(225), gray(109)],
             gray(45),
         );
-        response.on_hover_text("Volumen de pista");
+        response.on_hover_text(spec.hint);
         next
     }
 
@@ -471,8 +459,6 @@ impl Style {
     }
 
     pub fn meter(self, p: &Painter, rect: Rect, title: &str, peak: f32) {
-        let db = 20.0 * peak.log10();
-        let units = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
         p.text(
             rect.left_top(),
             Align2::LEFT_TOP,
@@ -480,14 +466,33 @@ impl Style {
             self.font(15.0),
             INK,
         );
-        let y = rect.center().y;
+        let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 9.0 * self.scale));
+        self.peak_bar(p, bar, peak);
+        p.text(
+            rect.left_bottom(),
+            Align2::LEFT_BOTTOM,
+            peak_label(peak),
+            self.mono(12.0),
+            DIM,
+        );
+    }
+
+    pub fn live_meter(self, ui: &Ui, rect: Rect, label: &str, peak: f32) {
+        self.peak_bar(ui.painter(), rect, peak);
+        ui.interact(
+            rect.expand2(vec2(0.0, 5.0 * self.scale)),
+            ui.make_persistent_id(label),
+            Sense::hover(),
+        )
+        .on_hover_text(format!("{label} · {}", peak_label(peak)));
+    }
+
+    fn peak_bar(self, p: &Painter, rect: Rect, peak: f32) {
+        let units = ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0);
         let step = rect.width() / 18.0;
         for index in 0..18 {
             let x = rect.left() + step * index as f32;
-            let rect = Rect::from_min_size(
-                pos2(x, y - 4.0 * self.scale),
-                vec2(step * 0.76, 9.0 * self.scale),
-            );
+            let rect = Rect::from_min_size(pos2(x, rect.top()), vec2(step * 0.76, rect.height()));
             let active = units * 18.0 > index as f32;
             let color = if index >= 16 {
                 RED
@@ -506,23 +511,51 @@ impl Style {
                 },
             );
         }
-        let level = if peak > 0.0 {
-            format!("{db:.1} dBFS")
-        } else {
-            "−∞ dBFS".to_owned()
-        };
-        p.text(
-            rect.left_bottom(),
-            Align2::LEFT_BOTTOM,
-            level,
-            self.mono(12.0),
-            DIM,
-        );
+    }
+}
+
+fn peak_label(peak: f32) -> String {
+    if peak > 0.0 {
+        let db = 20.0 * peak.log10();
+        format!("{db:.1} dBFS")
+    } else {
+        "−∞ dBFS".into()
     }
 }
 
 fn interact(ui: &Ui, rect: Rect, id: Id, enabled: bool, sense: Sense) -> Response {
     ui.interact(rect, id, if enabled { sense } else { Sense::hover() })
+}
+
+fn fader_pointer(ui: &Ui, rect: Rect, id: Id, enabled: bool) -> Option<Pos2> {
+    let (press, position, down, focused) = ui.input(|input| {
+        // The raw press also covers a movement and release batched into the same frame.
+        let press = input.events.iter().rev().find_map(|event| match event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (
+            press,
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.focused,
+        )
+    });
+    let started_here =
+        press.map(|pos| rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id()));
+    let active = ui.data_mut(|data| {
+        let active = enabled
+            && focused
+            && started_here.unwrap_or_else(|| data.get_temp(id).unwrap_or(false));
+        data.insert_temp(id, active && down);
+        active
+    });
+    position.filter(|_| active)
 }
 
 fn gray(level: u8) -> Color32 {
@@ -669,5 +702,64 @@ fn symbol(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
                 p.line_segment([center + vec2(side * r, -r * 0.45), tip], stroke);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fader_uses_the_release_position_when_a_drag_fits_in_one_frame() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(50.0, 50.0), vec2(220.0, 29.0));
+        let style = Style {
+            scale: 1.0,
+            compact: false,
+        };
+        let frame = |events| {
+            let mut value = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        value = style.fader(
+                            ui,
+                            rect,
+                            Fader {
+                                label: "LOOPS",
+                                hint: "Nivel de las pistas",
+                                value: 1.0,
+                                accent: GREEN,
+                                enabled: true,
+                            },
+                        );
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            value
+        };
+        let start = rect.right_center() - vec2(10.0, 0.0);
+        let end = rect.left_center();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(frame(vec![Event::PointerMoved(start)]), None);
+        assert_eq!(
+            frame(vec![
+                button(start, true),
+                Event::PointerMoved(end),
+                button(end, false)
+            ]),
+            Some(0.0)
+        );
+        assert_eq!(frame(vec![Event::PointerMoved(start)]), None);
     }
 }

@@ -1,4 +1,6 @@
-use super::{Action, Command, Engine, Pending, State, TRACK_COUNT, Tempo, recording_limit};
+use super::{
+    Action, Command, EffectsConfig, Engine, Pending, State, TRACK_COUNT, Tempo, recording_limit,
+};
 use crate::session::{LoopSync, Session};
 
 #[test]
@@ -701,6 +703,93 @@ fn input_gain_preserves_headroom_until_the_final_mix() {
     command(&mut engine, 0, Action::Record);
     command(&mut engine, 0, Action::SetVolume(0.5));
     near(engine.render(None), 0.6);
+}
+
+#[test]
+fn live_faders_balance_master_take_and_monitor_without_changing_track_capture() {
+    use crate::audio::MasterTake;
+
+    let mut engine = unity_engine(100);
+    record(&mut engine, 0, 8, 0.25);
+    command(&mut engine, 0, Action::Record);
+    record(&mut engine, 1, 8, 0.125);
+    command(&mut engine, 1, Action::Record);
+    command(&mut engine, 0, Action::SetVolume(0.5));
+    for command in [
+        Command::InputGain(2.0),
+        Command::LoopsVolume(0.5),
+        Command::VoiceVolume(0.25),
+        Command::MasterVolume(0.5),
+        Command::Compensation {
+            automatic: false,
+            ms: 20,
+        },
+    ] {
+        engine.apply(command);
+    }
+    engine.snapshot();
+
+    let mut take = MasterTake::new(100);
+    take.start(engine.compensation_frames());
+    command(&mut engine, 2, Action::Record);
+    for (index, input) in [0.0, 0.0, 0.5, 0.25, 0.125, 0.375].into_iter().enumerate() {
+        if index == 3 {
+            engine.apply(Command::Monitor(true));
+        }
+        if index == 4 {
+            command(&mut engine, 2, Action::Stop);
+            take.stop();
+        }
+        let frame = engine.render_frame(Some(input));
+        near(frame.program, 0.0625);
+        near(frame.mic, input * 0.25);
+        near(
+            frame.output,
+            0.0625 + if index >= 3 { frame.mic } else { 0.0 },
+        );
+        take.record(&frame);
+    }
+    assert!(take.done());
+    assert_eq!(take.samples(), &[0.1875, 0.125, 0.09375, 0.15625]);
+
+    let meters = engine.snapshot().meters;
+    near(meters.input, 1.0);
+    near(meters.loops, 0.125);
+    near(meters.voice, 0.25);
+    let next = engine.snapshot().meters;
+    near(next.loops, 0.0);
+    near(next.voice, 0.0);
+
+    let session = engine.recover();
+    assert_eq!(&*session.tracks[2].samples, &[1.0, 0.5, 0.25, 0.75]);
+    near(session.mix.loops_volume, 0.5);
+    near(session.mix.voice_volume, 0.25);
+}
+
+#[test]
+fn loops_fader_controls_the_effect_tail_after_processing() {
+    let mut engine = unity_engine(1_000);
+    record(&mut engine, 0, 8, 0.25);
+    command(&mut engine, 0, Action::Stop);
+    engine.apply(Command::Effects(EffectsConfig {
+        delay_on: true,
+        delay: 1.0,
+        ..EffectsConfig::default()
+    }));
+    engine.apply(Command::LoopsVolume(0.0));
+    for _ in 0..100 {
+        engine.render(None);
+    }
+    command(&mut engine, 0, Action::Play);
+    for _ in 0..8 {
+        near(engine.render(None), 0.0);
+    }
+    command(&mut engine, 0, Action::Stop);
+    for _ in 8..490 {
+        near(engine.render(None), 0.0);
+    }
+    engine.apply(Command::LoopsVolume(0.5));
+    assert!((490..520).any(|_| engine.render_frame(None).program.abs() > 0.01));
 }
 
 #[test]

@@ -23,6 +23,8 @@ pub(crate) enum Command {
     StopAll,
     ClearAll,
     InputGain(f32),
+    LoopsVolume(f32),
+    VoiceVolume(f32),
     MasterVolume(f32),
     Monitor(bool),
     Tempo(Tempo),
@@ -42,6 +44,8 @@ pub(crate) enum Pending {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Meters {
     pub input: f32,
+    pub loops: f32,
+    pub voice: f32,
     pub output: f32,
     pub capture_active: bool,
 }
@@ -66,6 +70,10 @@ pub(crate) struct Engine {
     monitor_gain: f32,
     input_gain: f32,
     target_input_gain: f32,
+    loops_volume: f32,
+    target_loops_volume: f32,
+    voice_volume: f32,
+    target_voice_volume: f32,
     master_volume: f32,
     target_master_volume: f32,
     fade_frames: usize,
@@ -106,6 +114,10 @@ impl Engine {
             monitor_gain: 0.0,
             input_gain: 1.0,
             target_input_gain: 1.0,
+            loops_volume: 1.0,
+            target_loops_volume: 1.0,
+            voice_volume: 1.0,
+            target_voice_volume: 1.0,
             master_volume: 0.8,
             target_master_volume: 0.8,
             fade_frames,
@@ -154,6 +166,8 @@ impl Engine {
                 }
             }
             Command::InputGain(gain) => self.target_input_gain = gain.clamp(0.0, 2.0),
+            Command::LoopsVolume(volume) => self.target_loops_volume = volume.clamp(0.0, 1.0),
+            Command::VoiceVolume(volume) => self.target_voice_volume = volume.clamp(0.0, 1.0),
             Command::MasterVolume(volume) => self.target_master_volume = volume.clamp(0.0, 1.0),
             Command::Monitor(enabled) => self.monitor = enabled,
             Command::Tempo(tempo) => {
@@ -339,22 +353,37 @@ impl Engine {
             self.target_master_volume,
             self.fade_frames,
         );
-        let program = self.effects.render(mix);
+        self.loops_volume = ramp(
+            self.loops_volume,
+            self.target_loops_volume,
+            self.fade_frames,
+        );
+        self.voice_volume = ramp(
+            self.voice_volume,
+            self.target_voice_volume,
+            self.fade_frames,
+        );
+        let program = self.effects.render(mix) * self.loops_volume;
+        let mic = signal * self.voice_volume;
+        self.meters.loops = self.meters.loops.max(program.abs());
+        self.meters.voice = self.meters.voice.max(mic.abs());
         let output =
-            limit((program + signal * self.monitor_gain + self.clock.click()) * self.master_volume);
+            limit((program + mic * self.monitor_gain + self.clock.click()) * self.master_volume);
         self.meters.output = self.meters.output.max(output.abs());
         self.rendered_frames += 1;
         RenderedFrame {
             output,
             program: program * self.master_volume,
-            mic: signal * self.master_volume,
+            mic: mic * self.master_volume,
         }
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
         let meters = self.meters;
-        self.meters.input = 0.0;
-        self.meters.output = 0.0;
+        self.meters = Meters {
+            capture_active: meters.capture_active,
+            ..Meters::default()
+        };
         Snapshot {
             tracks: std::array::from_fn(|index| self.tracks[index].snapshot()),
             solo: self.solo,
@@ -396,6 +425,8 @@ impl Engine {
             tempo: self.clock.tempo,
             effects: self.effects_config,
             input_gain: self.target_input_gain,
+            loops_volume: self.target_loops_volume,
+            voice_volume: self.target_voice_volume,
             master: self.target_master_volume,
             solo: self.solo,
             compensation_ms: self.compensation_ms,
@@ -446,6 +477,10 @@ impl Engine {
         self.apply(Command::Tempo(session.mix.tempo));
         self.apply(Command::Effects(session.mix.effects));
         self.apply(Command::InputGain(session.mix.input_gain));
+        self.apply(Command::LoopsVolume(session.mix.loops_volume));
+        self.apply(Command::VoiceVolume(session.mix.voice_volume));
+        self.loops_volume = self.target_loops_volume;
+        self.voice_volume = self.target_voice_volume;
         self.apply(Command::MasterVolume(session.mix.master));
         self.apply(Command::Compensation {
             automatic: session.mix.uses_automatic_compensation(),

@@ -22,6 +22,10 @@ pub(crate) struct MixSettings {
     pub tempo: Tempo,
     pub effects: EffectsConfig,
     pub input_gain: f32,
+    #[serde(default = "unity_gain")]
+    pub loops_volume: f32,
+    #[serde(default = "unity_gain")]
+    pub voice_volume: f32,
     pub master: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solo: Option<usize>,
@@ -30,12 +34,18 @@ pub(crate) struct MixSettings {
     pub automatic_compensation: Option<bool>,
 }
 
+fn unity_gain() -> f32 {
+    1.0
+}
+
 impl Default for MixSettings {
     fn default() -> Self {
         Self {
             tempo: Tempo::default(),
             effects: EffectsConfig::default(),
             input_gain: 1.0,
+            loops_volume: unity_gain(),
+            voice_volume: unity_gain(),
             master: 0.8,
             solo: None,
             compensation_ms: 0,
@@ -51,13 +61,23 @@ impl MixSettings {
     }
 
     fn normalized(self) -> Result<Self> {
-        if !self.input_gain.is_finite() || !self.master.is_finite() {
+        if ![
+            self.input_gain,
+            self.loops_volume,
+            self.voice_volume,
+            self.master,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+        {
             return Err("La sesión contiene parámetros de ganancia inválidos.".into());
         }
         Ok(Self {
             tempo: self.tempo.normalized(),
             effects: self.effects.normalized(),
             input_gain: self.input_gain.clamp(0.0, 2.0),
+            loops_volume: self.loops_volume.clamp(0.0, 1.0),
+            voice_volume: self.voice_volume.clamp(0.0, 1.0),
             master: self.master.clamp(0.0, 1.0),
             solo: self.solo.filter(|&index| index < TRACK_COUNT),
             compensation_ms: self.compensation_ms.min(MAX_COMPENSATION_MS),
@@ -280,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_sessions_load_live_faders_at_unity() {
+        let mut value = serde_json::to_value(MixSettings::default()).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("loops_volume");
+        fields.remove("voice_volume");
+        let legacy: MixSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.loops_volume, 1.0);
+        assert_eq!(legacy.voice_volume, 1.0);
+    }
+
+    #[test]
     fn round_trips_wavs_and_settings_and_atomically_replaces_a_session() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sesión.loopedithor");
@@ -290,6 +321,8 @@ mod tests {
         session.mix.tempo.metronome_visual_only = true;
         session.mix.tempo.record_bars = 4;
         session.mix.effects.delay_on = true;
+        session.mix.loops_volume = 0.6;
+        session.mix.voice_volume = 0.9;
         session.mix.solo = Some(2);
         session.mix.compensation_ms = 42;
         session.tracks[0].samples.copy_from_slice(&[-0.2, 0.3, 1.5]);

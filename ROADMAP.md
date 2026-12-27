@@ -24,11 +24,11 @@ La idea es usar el panel principal como consola para tocar en vivo.
 
 ## Mezcla en vivo para REC MIX
 
-- **LOOPS**. Un fader para el conjunto de las cinco pistas, después de sus volúmenes, **SOLO**, **MUTE** y los efectos. Ajusta cuánto acompañamiento se escucha y cuánto entra en **REC MIX**, conservando el equilibrio entre pistas.
-- **VOZ**. Un fader para el micrófono o instrumento en la mezcla general. **ENTRADA** sigue ajustando la señal con la que se graban las pistas y las capas. **VOZ** ajusta la señal que recibe **REC MIX** y la que se escucha al activar **MONITOR**. Mantener la compensación de latencia del micrófono en la toma general.
-- Probar los dos faders juntos y visibles en el panel principal, cerca de **REC MIX**. Añadir medidores para **LOOPS** y **VOZ** después de sus faders y antes del volumen master, para poder preparar el balance con el monitor apagado y antes de grabar. Revisar el espacio de la vista compacta. Si hace falta plegar el grupo, dejarlo accesible también antes de activar **REC MIX**.
+- Implementado. **LOOPS** ajusta el conjunto de pistas después de sus volúmenes, **SOLO**, **MUTE** y efectos.
+- **VOZ** ajusta el nivel de la entrada en **REC MIX** y **MONITOR**. **ENTRADA** conserva el control de la señal que se graba en pistas y capas. La grabación general conserva la compensación de latencia.
+- Ambos faders quedan juntos debajo del transporte en las vistas normal y compacta. Sus medidores muestran el nivel después de cada fader y antes del volumen master.
 - Evaluar **DIM** manual después de probar ambos faders. Probar una atenuación temporal de 3 o 6 dB en los loops y una transición suave al recuperar el nivel. Dejar para otra revisión el ducking automático, que respondería al nivel del micrófono.
 
 ## Orden propuesto
 
-Probar el grupo **LOOPS / VOZ** con una toma real de voz encima de varias pistas.
+Probar el grupo **LOOPS / VOZ** con una toma real de voz encima de varias pistas y evaluar **DIM** manual.

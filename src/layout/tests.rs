@@ -94,7 +94,18 @@ fn check(layout: &Layout, available: Rect) {
     let mut transport_controls = sliders_and_buttons.to_vec();
     transport_controls.extend(transport.knobs);
     transport_controls.extend(transport.effects);
+    transport_controls.push(transport.balance.panel);
     within(transport.panel, &transport_controls);
+    let balance = transport.balance;
+    within(
+        balance.panel,
+        &[
+            balance.loops.fader,
+            balance.loops.meter,
+            balance.voice.fader,
+            balance.voice.meter,
+        ],
+    );
     assert!(transport.clear_all.left() - transport.stop.right() >= 80.0 * layout.scale);
     assert!(transport.clear_all.left() - transport.record_mix.right() >= 80.0 * layout.scale);
     within(
@@ -123,6 +134,7 @@ fn check(layout: &Layout, available: Rect) {
     buttons.extend(sliders_and_buttons);
     buttons.extend(tempo_controls);
     buttons.extend(transport.effects);
+    buttons.extend([balance.loops.fader, balance.voice.fader]);
     for track in &tracks {
         let mut items = vec![
             track.header,

@@ -63,6 +63,20 @@ pub(crate) struct Transport {
     pub quantize: Rect,
     pub knobs: [Rect; 3],
     pub effects: [Rect; 3],
+    pub balance: LiveMix,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiveMix {
+    pub panel: Rect,
+    pub loops: MixChannel,
+    pub voice: MixChannel,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MixChannel {
+    pub fader: Rect,
+    pub meter: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -99,9 +113,9 @@ impl Layout {
         let grid = Grid { frame, scale };
         let (margin, gap, header_h, upper_y, upper_h, tracks_y, tracks_h, footer_y, footer_h) =
             if compact {
-                (8.0, 6.0, 46.0, 60.0, 66.0, 132.0, 238.0, 376.0, 36.0)
+                (8.0, 6.0, 46.0, 60.0, 97.0, 163.0, 207.0, 376.0, 36.0)
             } else {
-                (12.0, 10.0, 76.0, 98.0, 103.0, 211.0, 367.0, 588.0, 40.0)
+                (12.0, 10.0, 76.0, 98.0, 140.0, 248.0, 330.0, 588.0, 40.0)
             };
         let span = width - margin * 2.0;
         let channel_w = if compact { 178.0 } else { 239.0 };
@@ -270,6 +284,32 @@ impl Grid {
                     if compact { 28.0 } else { 34.0 },
                 )
             }),
+            balance: self.live_mix(x + gap, y, w - 2.0 * gap, compact),
+        }
+    }
+
+    fn live_mix(&self, x: f32, y: f32, w: f32, compact: bool) -> LiveMix {
+        let (top, height, meter_w) = if compact {
+            (65.0, 29.0, 60.0)
+        } else {
+            (102.0, 34.0, 100.0)
+        };
+        let pad = 7.0;
+        let gap = 12.0;
+        let half = (w - 2.0 * pad - gap) * 0.5;
+        let channel = |x| MixChannel {
+            fader: self.rect(x, y + top, half - meter_w - pad, height),
+            meter: self.rect(
+                x + half - meter_w,
+                y + top + (height - 9.0) * 0.5,
+                meter_w,
+                9.0,
+            ),
+        };
+        LiveMix {
+            panel: self.rect(x, y + top, w, height),
+            loops: channel(x + pad),
+            voice: channel(x + pad + half + gap),
         }
     }
 
@@ -278,25 +318,25 @@ impl Grid {
             (
                 5.0,
                 3.0,
-                (5.0, 28.0),
-                (37.0, 42.0),
-                (83.0, 28.0),
-                (115.0, 32.0),
-                (151.0, 28.0),
-                182.0,
-                52.0,
+                (3.0, 28.0),
+                (33.0, 36.0),
+                (71.0, 28.0),
+                (101.0, 28.0),
+                (131.0, 28.0),
+                162.0,
+                42.0,
             )
         } else {
             (
                 10.0,
                 6.0,
                 (8.0, 34.0),
-                (47.0, 56.0),
-                (110.0, 34.0),
-                (152.0, 51.0),
-                (211.0, 34.0),
-                252.0,
-                108.0,
+                (47.0, 52.0),
+                (105.0, 32.0),
+                (143.0, 48.0),
+                (197.0, 32.0),
+                234.0,
+                89.0,
             )
         };
         let inner = w - pad * 2.0;

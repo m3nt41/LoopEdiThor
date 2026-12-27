@@ -65,14 +65,16 @@ Puedes comprobar el pulso sin grabar una toma. Activa **Metrónomo**, cambia ent
 
 - El icono de guardar o `Ctrl+S` guarda un archivo `.loopedithor`. Cierra las tomas y cancela las acciones en cola antes de guardar. Puedes guardar mientras se reproducen los loops.
 - El icono de abrir o `Ctrl+O` abre una sesión local. Los loops abiertos quedan detenidos. Pulsa **Reanudar** para escucharlos.
-- El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la duración sincronizada, la fase de las pistas, la compensación, los efectos, las ganancias y los ajustes de volumen, **SOLO** y **MUTE**. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
+- El archivo contiene un `session.json` y un WAV mono de 32 bits flotantes por pista con audio. Incluye el nombre, el tempo, el compás, el metrónomo, la duración sincronizada, la fase de las pistas, la compensación, los efectos, las ganancias, los faders **LOOPS** y **VOZ** y los ajustes de volumen, **SOLO** y **MUTE**. Las sesiones anteriores abren con ambos faders al 100 %. El WAV guarda la mezcla acumulada de cada pista. El historial de deshacer pertenece a la sesión en ejecución.
 - Si cambia la frecuencia de salida, el motor convierte las muestras conservando la duración siempre que quepan en el límite de la nueva frecuencia. La sesión anterior sigue abierta si falla la apertura de un archivo o de otro dispositivo.
 
 ## Grabación general y MP3
 
 - **REC MIX** empieza a grabar los loops que suenan, los efectos y el micrófono en una sola toma. Pulsa el botón otra vez para terminar. La voz entra en la toma aunque **MONITOR** esté apagado. El metrónomo queda fuera de la mezcla digital.
+- **LOOPS** ajusta en conjunto el nivel de las pistas y sus efectos en la salida y en **REC MIX**. **VOZ** ajusta el nivel en **REC MIX** de la señal que pasa por **ENTRADA**. Con **MONITOR** activo, también ajusta cuánto de esa señal escuchas. Las pistas y las capas siguen grabándose con la ganancia de **ENTRADA**.
+- Los medidores junto a los faders muestran los picos después de cada fader y antes del volumen master. Puedes preparar el balance con **MONITOR** apagado y antes de pulsar **REC MIX**.
 - **MP3 → Última grabación general** exporta la toma. Se conserva en memoria hasta la siguiente grabación general o hasta cerrar la aplicación. El límite es de 5 minutos a 48 kHz o menos y de 2 minutos y medio a 96 kHz.
-- **MP3 → Mezcla de pistas** exporta las pistas de la sesión, incluso si están detenidas. Respeta **SOLO**, **MUTE**, los volúmenes y los efectos. La mezcla dura lo que el loop audible más largo. Usa **REC MIX** si quieres elegir la duración o grabar cambios mientras tocas.
+- **MP3 → Mezcla de pistas** exporta las pistas de la sesión, incluso si están detenidas. Respeta **SOLO**, **MUTE**, los volúmenes, los efectos y el nivel de **LOOPS**. La mezcla dura lo que el loop audible más largo. Usa **REC MIX** si quieres elegir la duración o grabar cambios mientras tocas.
 - La exportación produce un MP3 mono y requiere `ffmpeg` con `libmp3lame` en el `PATH`. Guarda la sesión como `.loopedithor` si quieres volver a editar las pistas por separado.
 
 Comprueba el codificador desde PowerShell con este comando.

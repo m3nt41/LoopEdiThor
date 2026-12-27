@@ -113,9 +113,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_mix_repeats_shorter_tracks_and_respects_solo_and_mute() {
+    fn session_mix_repeats_shorter_tracks_and_respects_solo_mute_and_loops_fader() {
         let mut session = Session::allocate("Mezcla".into(), 1_000, [120, 240, 360, 0, 0]);
         session.mix.master = 1.0;
+        session.mix.loops_volume = 0.5;
         session.mix.tempo.metronome = true;
         session.tracks[0].samples.fill(0.125);
         session.tracks[1].samples.fill(0.25);
@@ -127,7 +128,7 @@ mod tests {
         for _ in 0..190 {
             engine.render(None);
         }
-        assert_eq!(engine.render(None), 0.375);
+        assert_eq!(engine.render(None), 0.1875);
 
         session.mix.solo = Some(0);
         let (mut engine, frames) = prepare_mix(&session).unwrap();
@@ -135,7 +136,7 @@ mod tests {
         for _ in 0..90 {
             engine.render(None);
         }
-        assert_eq!(engine.render(None), 0.125);
+        assert_eq!(engine.render(None), 0.0625);
     }
 
     #[test]

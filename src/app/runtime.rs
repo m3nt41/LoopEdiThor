@@ -11,7 +11,7 @@ use std::{
 use super::{AudioState, ExportGoal, LoopApp, MasterStatus, StartingAudio};
 use crate::{
     audio::{Audio, Catalog, Event, MasterTake, Options, Telemetry},
-    engine::{Command, Pending, State},
+    engine::{Command, Meters, Pending, State},
     session::Session,
     session_io::{self, Event as FileEvent, Mp3Source},
 };
@@ -38,6 +38,8 @@ impl LoopApp {
                         Command::Tempo(self.tempo),
                         Command::Effects(self.effects),
                         Command::InputGain(self.input_gain),
+                        Command::LoopsVolume(self.loops_volume),
+                        Command::VoiceVolume(self.voice_volume),
                         Command::Compensation {
                             automatic: self.automatic_compensation,
                             ms: self.compensation_ms,
@@ -89,6 +91,8 @@ impl LoopApp {
                     self.tempo = session.mix.tempo;
                     self.effects = session.mix.effects;
                     self.input_gain = session.mix.input_gain;
+                    self.loops_volume = session.mix.loops_volume;
+                    self.voice_volume = session.mix.voice_volume;
                     self.master = session.mix.master;
                     self.compensation_ms = session.mix.compensation_ms;
                     self.automatic_compensation = session.mix.uses_automatic_compensation();
@@ -158,17 +162,18 @@ impl LoopApp {
             return;
         }
 
-        let mut input_peak: f32 = 0.0;
-        let mut output_peak: f32 = 0.0;
+        let mut peaks = Meters::default();
         while let Ok(packet) = audio.snapshots.pop() {
             let meters = packet.engine.meters;
             self.history[self.history_next] = meters.output;
             self.history_next = (self.history_next + 1) % self.history.len();
-            input_peak = input_peak.max(meters.input);
-            output_peak = output_peak.max(meters.output);
+            peaks.input = peaks.input.max(meters.input);
+            peaks.loops = peaks.loops.max(meters.loops);
+            peaks.voice = peaks.voice.max(meters.voice);
+            peaks.output = peaks.output.max(meters.output);
+            peaks.capture_active = meters.capture_active;
             self.telemetry = packet;
-            self.telemetry.engine.meters.input = input_peak;
-            self.telemetry.engine.meters.output = output_peak;
+            self.telemetry.engine.meters = peaks;
         }
         if let Ok(export) = audio.exports.pop()
             && let Some(goal) = self.export_goal.take()
