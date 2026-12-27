@@ -1,6 +1,6 @@
 # LoopEdiThor by m3nt41
 
-<img src="logo1.jpeg" width="230" alt="Logo de LoopEdiThor">
+![LoopEdiThor en Windows con cinco pistas y los controles de grabación y mezcla](assets/loopedithor-screenshot.png)
 
 Estación de loops nativa para Windows. Graba y superpone capas en cinco pistas, aísla una con **SOLO** y toca sobre la mezcla con **REC MIX**. Guarda tus proyectos localmente o exporta la mezcla y tus interpretaciones a MP3.
 
