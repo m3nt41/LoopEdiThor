@@ -6,7 +6,7 @@ use super::{LoopApp, MasterStatus, keycap};
 use crate::{
     engine::{Command, Pending, State},
     layout::Transport,
-    panel::{Icon, Keycap, RED, Style},
+    panel::{COLORS, DIM, GREEN, Icon, Keycap, RED, Style},
 };
 
 const CONFIRM_WINDOW: Duration = Duration::from_millis(2_500);
@@ -45,24 +45,24 @@ impl LoopApp {
         for (rect, label, hint, icon, command) in [
             (
                 layout.play,
-                "REANUDAR",
+                if style.compact { "PLAY" } else { "REANUDAR" },
                 "Reanudar todas las pistas",
                 Icon::Play,
                 Command::PlayAll,
             ),
             (
                 layout.stop,
-                "DETENER",
+                if style.compact { "STOP" } else { "DETENER" },
                 "Detener todas las pistas (Esc)",
                 Icon::Stop,
                 Command::StopAll,
             ),
         ] {
-            if style.button(
+            if style.console_button(
                 ui,
                 rect,
                 Keycap {
-                    label: if style.compact { "" } else { label },
+                    label,
                     hint,
                     icon: Some(icon),
                     light: None,
@@ -75,23 +75,26 @@ impl LoopApp {
 
         let seconds = self.telemetry.master_frames / self.rate().max(1) as usize;
         let duration = format!("{:02}:{:02}", seconds / 60, seconds % 60);
-        if style.button(
+        if style.console_button(
             ui,
             layout.record_mix,
             Keycap {
                 label: match self.master_status {
-                    MasterStatus::Idle if style.compact => "",
                     MasterStatus::Idle => "REC MIX",
                     MasterStatus::Recording => &duration,
                     MasterStatus::Finishing => "CERRANDO",
                 },
                 hint: "REC MIX · Grabar la mezcla y el micrófono. Pulsa otra vez para terminar.",
                 icon: match self.master_status {
-                    MasterStatus::Idle => Some(Icon::Record),
+                    MasterStatus::Idle => Some(Icon::RecordReady),
                     MasterStatus::Recording => Some(Icon::Stop),
                     MasterStatus::Finishing => None,
                 },
-                light: (self.master_status != MasterStatus::Idle).then_some(RED),
+                light: Some(if self.master_status == MasterStatus::Idle {
+                    RED.gamma_multiply(0.67)
+                } else {
+                    RED
+                }),
                 enabled: match self.master_status {
                     MasterStatus::Idle => ready && !self.busy(),
                     MasterStatus::Recording => true,
@@ -109,29 +112,46 @@ impl LoopApp {
             (false, _) if style.compact => "CUANT.".into(),
             _ => "CUANTIZAR".into(),
         };
-        if style.button(
+        if style.console_button(
             ui,
             layout.quantize,
-            keycap(
-                &sync_label,
-                "Grabación sincronizada. Elige la duración en la cabecera.",
-                ready,
-                tempo.quantize,
-            ),
+            Keycap {
+                label: &sync_label,
+                icon: Some(Icon::Record),
+                light: Some(if tempo.quantize {
+                    COLORS[2]
+                } else {
+                    DIM.gamma_multiply(0.46)
+                }),
+                ..keycap(
+                    &sync_label,
+                    "Grabación sincronizada. Elige la duración en la cabecera.",
+                    ready,
+                    false,
+                )
+            },
         ) {
             tempo.quantize = !tempo.quantize;
             self.set_tempo(tempo);
         }
 
-        if style.button(
+        if style.console_button(
             ui,
             layout.monitor,
-            keycap(
-                "MONITOR",
-                "Activar o desactivar la monitorización directa",
-                ready && (self.telemetry.engine.meters.capture_active || self.monitor),
-                self.monitor,
-            ),
+            Keycap {
+                icon: Some(Icon::Record),
+                light: Some(if self.monitor {
+                    GREEN
+                } else {
+                    DIM.gamma_multiply(0.46)
+                }),
+                ..keycap(
+                    "MONITOR",
+                    "Activar o desactivar la monitorización directa",
+                    ready && (self.telemetry.engine.meters.capture_active || self.monitor),
+                    false,
+                )
+            },
         ) && self.send(Command::Monitor(!self.monitor))
         {
             self.monitor = !self.monitor;

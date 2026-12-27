@@ -24,6 +24,8 @@ pub(crate) enum Icon {
     Play,
     Stop,
     Record,
+    RecordReady,
+    Metronome,
     Dub,
     Save,
     Open,
@@ -126,38 +128,27 @@ impl Style {
     }
 
     pub fn button_response(self, ui: &Ui, rect: Rect, spec: Keycap<'_>) -> Response {
-        let response = interact(
-            ui,
-            rect,
-            ui.make_persistent_id(spec.hint),
-            spec.enabled,
-            Sense::click(),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, spec.enabled, spec.hint)
-        });
+        self.draw_button(ui, rect, spec, false)
+    }
+
+    pub fn console_button(self, ui: &Ui, rect: Rect, spec: Keycap<'_>) -> bool {
+        self.draw_button(ui, rect, spec, true).clicked()
+    }
+
+    fn draw_button(self, ui: &Ui, rect: Rect, spec: Keycap<'_>, inline: bool) -> Response {
+        let response = keycap_response(ui, rect, &spec);
         let p = ui.painter();
         let light = spec.light.unwrap_or(INK);
-        let down = response.is_pointer_button_down_on();
-        let border = if let Some(color) = spec.light {
-            color.gamma_multiply(0.8)
-        } else if response.hovered() && spec.enabled {
-            gray(122)
-        } else {
-            gray(66)
-        };
-        let face = if down {
-            [gray(12), gray(31)]
-        } else {
-            [rgb(42, 45, 51), rgb(18, 20, 24)]
-        };
-        bevel(p, rect, 5.0 * self.scale, face, border);
+        let border = if inline { None } else { spec.light };
+        self.button_face(p, rect, &response, spec.enabled, border);
         let color = if spec.enabled {
             light
         } else {
             DIM.gamma_multiply(0.57)
         };
-        if spec.icon == Some(Icon::Chevron) {
+        if inline {
+            self.inline_label(p, rect, &spec);
+        } else if spec.icon == Some(Icon::Chevron) {
             symbol(
                 p,
                 Icon::Chevron,
@@ -204,6 +195,103 @@ impl Style {
             );
         }
         response.on_hover_text(spec.hint)
+    }
+
+    fn button_face(
+        self,
+        p: &Painter,
+        rect: Rect,
+        response: &Response,
+        enabled: bool,
+        light: Option<Color32>,
+    ) {
+        let border = light.map_or_else(
+            || {
+                if response.hovered() && enabled {
+                    gray(122)
+                } else {
+                    gray(66)
+                }
+            },
+            |color| color.gamma_multiply(0.8),
+        );
+        let face = if response.is_pointer_button_down_on() {
+            [gray(12), gray(31)]
+        } else {
+            [rgb(42, 45, 51), rgb(18, 20, 24)]
+        };
+        bevel(p, rect, 5.0 * self.scale, face, border);
+    }
+
+    pub fn split_button(self, ui: &Ui, rects: [Rect; 2], specs: [Keycap<'_>; 2]) -> [Response; 2] {
+        let p = ui.painter();
+        bevel(
+            p,
+            rects[0].union(rects[1]),
+            5.0 * self.scale,
+            [rgb(42, 45, 51), rgb(18, 20, 24)],
+            gray(66),
+        );
+        p.vline(
+            rects[1].left(),
+            rects[1].shrink(4.0 * self.scale).y_range(),
+            Stroke::new(self.scale, gray(66)),
+        );
+        std::array::from_fn(|index| {
+            let rect = rects[index];
+            let spec = &specs[index];
+            let response = keycap_response(ui, rect, spec);
+            if spec.enabled && (response.hovered() || response.is_pointer_button_down_on()) {
+                p.rect_filled(
+                    rect.shrink(2.0 * self.scale),
+                    3.0 * self.scale,
+                    gray(if response.is_pointer_button_down_on() {
+                        20
+                    } else {
+                        53
+                    }),
+                );
+            }
+            self.inline_label(p, rect, spec);
+            response.on_hover_text(spec.hint)
+        })
+    }
+
+    fn inline_label(self, p: &Painter, rect: Rect, spec: &Keycap<'_>) {
+        let color = if spec.enabled {
+            INK
+        } else {
+            DIM.gamma_multiply(0.57)
+        };
+        let font = self.font(if self.compact { 11.0 } else { 13.0 });
+        let label = p.layout_no_wrap(spec.label.into(), font, color);
+        let icon_space = 15.0 * self.scale;
+        let label_x = match spec.icon {
+            Some(Icon::Chevron) => -icon_space * 0.5,
+            Some(_) => icon_space * 0.5,
+            None => 0.0,
+        };
+        let label_left = rect.center() + vec2(label_x - label.size().x * 0.5, 0.0);
+        if let Some(icon) = spec.icon {
+            let x = if icon == Icon::Chevron {
+                label_left.x + label.size().x + icon_space * 0.5
+            } else {
+                label_left.x - icon_space * 0.5
+            };
+            let icon_color = if spec.enabled {
+                spec.light.unwrap_or(color)
+            } else {
+                color
+            };
+            symbol(
+                p,
+                icon,
+                pos2(x, label_left.y),
+                10.0 * self.scale,
+                icon_color,
+            );
+        }
+        p.galley(label_left - vec2(0.0, label.size().y * 0.5), label, color);
     }
 
     pub fn knob(
@@ -527,6 +615,20 @@ fn interact(ui: &Ui, rect: Rect, id: Id, enabled: bool, sense: Sense) -> Respons
     ui.interact(rect, id, if enabled { sense } else { Sense::hover() })
 }
 
+fn keycap_response(ui: &Ui, rect: Rect, spec: &Keycap<'_>) -> Response {
+    let response = interact(
+        ui,
+        rect,
+        ui.make_persistent_id(spec.hint),
+        spec.enabled,
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, spec.enabled, spec.hint)
+    });
+    response
+}
+
 fn fader_pointer(ui: &Ui, rect: Rect, id: Id, enabled: bool) -> Option<Pos2> {
     let (press, position, down, focused) = ui.input(|input| {
         // The raw press also covers a movement and release batched into the same frame.
@@ -648,6 +750,28 @@ fn symbol(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
         }
         Icon::Record => {
             p.circle_filled(center, r * 0.81, color);
+        }
+        Icon::RecordReady => {
+            p.circle_stroke(center, r * 0.73, Stroke::new(size * 0.14, color));
+        }
+        Icon::Metronome => {
+            let stroke = Stroke::new(size * 0.13, color);
+            p.add(Shape::closed_line(
+                vec![
+                    center + vec2(-r, r),
+                    center + vec2(-r * 0.22, -r),
+                    center + vec2(r * 0.22, -r),
+                    center + vec2(r, r),
+                ],
+                stroke,
+            ));
+            p.line_segment(
+                [
+                    center + vec2(0.0, r * 0.62),
+                    center + vec2(r * 1.10, -r * 0.74),
+                ],
+                stroke,
+            );
         }
         Icon::Dub => {
             for side in [-1.0, 1.0] {

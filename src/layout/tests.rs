@@ -108,6 +108,7 @@ fn check(layout: &Layout, available: Rect) {
     );
     assert!(transport.clear_all.left() - transport.stop.right() >= 80.0 * layout.scale);
     assert!(transport.clear_all.left() - transport.record_mix.right() >= 80.0 * layout.scale);
+    assert!((transport.metronome.right() - transport.metronome_mode.left()).abs() < 0.001);
     within(
         footer.panel,
         &[

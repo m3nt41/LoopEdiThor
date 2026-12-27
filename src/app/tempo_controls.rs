@@ -269,20 +269,6 @@ impl LoopApp {
                 GREEN
             }
         });
-        if style.button(
-            ui,
-            toggle,
-            Keycap {
-                label: if style.compact { "METRO" } else { "METRÓNOMO" },
-                hint: "Encender o apagar el metrónomo en el último modo usado",
-                icon: None,
-                light,
-                enabled: ready,
-            },
-        ) {
-            tempo.metronome = !tempo.metronome;
-        }
-
         let modes = [
             (None, "Apagado"),
             (Some(true), "Visual"),
@@ -293,11 +279,23 @@ impl LoopApp {
             .iter()
             .find_map(|(mode, label)| (*mode == current).then_some(*label))
             .unwrap_or("Apagado");
-        let response = style.button_response(
+        let [power, response] = style.split_button(
             ui,
-            selector,
-            menu_key(label, "Elegir modo del metrónomo", ready),
+            [toggle, selector],
+            [
+                Keycap {
+                    label: if style.compact { "METRO" } else { "METRÓNOMO" },
+                    hint: "Encender o apagar el metrónomo en el último modo usado",
+                    icon: Some(Icon::Metronome),
+                    light,
+                    enabled: ready,
+                },
+                menu_key(label, "Elegir modo del metrónomo", ready),
+            ],
         );
+        if power.clicked() {
+            tempo.metronome = !tempo.metronome;
+        }
         egui::Popup::menu(&response).show(|ui| {
             ui.add_enabled_ui(ready, |ui| {
                 for (mode, label) in modes {

@@ -239,17 +239,17 @@ impl Grid {
             (42.0, 8.0, 55.0, 48.0)
         };
         let gap = 5.0;
-        let fx_w = w * 0.36;
+        let fx_w = w * if compact { 0.30 } else { 0.32 };
         let fx_cell = (fx_w - gap * 4.0) / 3.0;
         let start = x + fx_w + 7.0;
         let control_w = w - fx_w - 15.0;
         let upper_w = (control_w - gap * 2.0) / 3.0;
         let (metro_w, mode_w, clear_w, group_gap) = if compact {
-            (46.0, 62.0, 94.0, 9.0)
+            (52.0, 62.0, 94.0, 8.0)
         } else {
-            (94.0, 75.0, 107.0, 11.0)
+            (108.0, 80.0, 107.0, 11.0)
         };
-        let playback_w = control_w - metro_w - mode_w - clear_w - 2.0 * (gap + group_gap);
+        let playback_w = control_w - metro_w - mode_w - clear_w - (gap + 2.0 * group_gap);
         let play_w = if compact {
             playback_w * 0.5
         } else {
@@ -263,7 +263,7 @@ impl Grid {
             play: lower(0.0, play_w),
             stop: lower(play_w + gap, playback_w - play_w),
             metronome: lower(metro_x, metro_w),
-            metronome_mode: lower(metro_x + metro_w + gap, mode_w),
+            metronome_mode: lower(metro_x + metro_w, mode_w),
             clear_all: lower(control_w - clear_w, clear_w),
             record_mix: upper(0.0),
             quantize: upper(1.0),
