@@ -89,11 +89,14 @@ fn check(layout: &Layout, available: Rect) {
         transport.metronome,
         transport.quantize,
         transport.metronome_mode,
+        transport.clear_all,
     ];
     let mut transport_controls = sliders_and_buttons.to_vec();
     transport_controls.extend(transport.knobs);
     transport_controls.extend(transport.effects);
     within(transport.panel, &transport_controls);
+    assert!(transport.clear_all.left() - transport.stop.right() >= 80.0 * layout.scale);
+    assert!(transport.clear_all.left() - transport.record_mix.right() >= 80.0 * layout.scale);
     within(
         footer.panel,
         &[

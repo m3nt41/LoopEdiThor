@@ -602,6 +602,51 @@ fn recording_limit_closes_the_loop_and_clear_reuses_storage_safely() {
 }
 
 #[test]
+fn clear_all_discards_active_takes_and_cancels_queued_actions() {
+    let mut engine = unity_engine(1_000);
+    for track in [0, 2, 4] {
+        record(&mut engine, track, 20, 0.2);
+        command(&mut engine, track, Action::Record);
+    }
+    command(&mut engine, 0, Action::SetVolume(0.5));
+    command(&mut engine, 0, Action::ToggleMute);
+    command(&mut engine, 4, Action::Stop);
+    engine.apply(Command::Solo(2));
+    command(&mut engine, 2, Action::Overdub);
+    record(&mut engine, 1, 10, 0.3);
+    engine.apply(Command::Tempo(Tempo {
+        quantize: true,
+        record_bars: 0,
+        ..Tempo::default()
+    }));
+    command(&mut engine, 3, Action::Record);
+    let before = engine.snapshot();
+    assert_eq!(before.tracks[1].state, State::Recording);
+    assert_eq!(before.tracks[2].state, State::Overdubbing);
+    assert_eq!(before.pending[3], Pending::Record);
+    assert_eq!(before.solo, Some(2));
+
+    engine.apply(Command::ClearAll);
+    for frame in 0..2_100 {
+        let output = engine.render(Some(0.3));
+        if frame >= 5 {
+            near(output, 0.0);
+        }
+    }
+    let after = engine.snapshot();
+    assert_eq!(after.pending, [Pending::None; TRACK_COUNT]);
+    assert_eq!(after.solo, None);
+    assert_eq!(after.recording_reference, None);
+    assert!(after.tracks.iter().all(|track| {
+        track.state == State::Empty && track.frames == 0 && !track.finishing && !track.can_undo
+    }));
+    let session = engine.recover();
+    assert_eq!(session.tracks[0].settings.volume, 0.5);
+    assert!(session.tracks[0].settings.muted);
+    assert!(session.tracks.iter().all(|track| track.samples.is_empty()));
+}
+
+#[test]
 fn ramps_start_stop_and_joins_loop_end_to_start() {
     let mut engine = unity_engine(1_000);
     command(&mut engine, 0, Action::Record);

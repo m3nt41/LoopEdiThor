@@ -14,14 +14,13 @@ La idea es usar el panel principal como consola para tocar en vivo.
 
 ## Botones de transporte
 
-- Usar símbolos reconocibles para **Reanudar**, **Detener** y **REC MIX**. Probar icono y etiqueta en vista normal e iconos con ayuda emergente en la compacta.
-- Conservar una sigla o etiqueta de estado en **Cuantizar** y **Monitor** cuando el icono sea ambiguo. Mantener visible la duración de la toma en **SYNC** y distinguir los estados activos del gris de reposo.
+- Implementado. **Reanudar**, **Detener** y **REC MIX** tienen icono y etiqueta en la vista normal e icono con ayuda emergente en la compacta. El contador sigue visible mientras se graba la mezcla.
+- **SYNC** muestra el número de compases o **MAN** para el modo manual al compás. **MONITOR** y **SYNC** se iluminan al activarse.
 
 ## Borrado global
 
-- Situar **CLEAR ALL** cerca del transporte, con separación visual respecto a **DETENER** y **REC MIX**.
-- Probar una confirmación integrada en el botón. La primera pulsación lo arma y muestra **¿BORRAR TODO?** en rojo durante 2,5 segundos. Una segunda pulsación dentro del plazo confirma el borrado de las cinco pistas. Si vence el plazo, se desarma. Evaluar el parpadeo y filtrar los dobles clics accidentales.
-- Probar que **Esc** desarme la confirmación mientras esté activa y conserve su función de parada el resto del tiempo. Revisar el comportamiento si hay una toma, una capa o una acción en cola cuando se confirma el borrado.
+- Implementado. **CLEAR ALL** queda a la derecha del metrónomo. La primera pulsación muestra **¿BORRAR TODO?** en rojo fijo durante 2,5 segundos. Una segunda pulsación deliberada confirma el borrado de las cinco pistas.
+- **Esc** desarma la confirmación y recupera su función de parada. Al confirmar, el motor descarta las tomas, capas y acciones en cola de las pistas.
 
 ## Mezcla en vivo para REC MIX
 
@@ -32,6 +31,4 @@ La idea es usar el panel principal como consola para tocar en vivo.
 
 ## Orden propuesto
 
-Continuar con los iconos del transporte y el espacio para **CLEAR ALL** en las vistas normal y compacta.
-
-Con el transporte reorganizado, probar el grupo **LOOPS / VOZ** con una toma real de voz encima de varias pistas.
+Probar el grupo **LOOPS / VOZ** con una toma real de voz encima de varias pistas.

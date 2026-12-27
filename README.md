@@ -39,6 +39,8 @@ Después de compilar, ejecuta este comando desde la carpeta del proyecto. Crea *
 4. Graba en las otras pistas mientras la primera sigue sonando. **SOLO** aísla una pista mientras las demás conservan su posición. Vuelve a pulsarlo para recuperar la mezcla. **MUTE** conserva su ajuste durante el solo. Los controles de transporte de arriba actúan sobre todas las pistas.
 5. Si se pierde un dispositivo, **Reintentar audio** recupera las muestras capturadas hasta la interrupción. También puedes aplicar otra entrada o salida desde **CFG**. Para abrir un micrófono en Windows, revisa los permisos de micrófono para aplicaciones de escritorio.
 
+**CLEAR ALL** arma el borrado durante 2,5 segundos. Pulsa otra vez cuando aparezca **¿BORRAR TODO?** para vaciar las cinco pistas y descartar tomas, capas y acciones pendientes. Pulsa `Esc` para cancelar. La grabación general puede continuar mientras vacías las pistas.
+
 Los potenciómetros de entrada y salida se ajustan arrastrando. El doble clic restablece su valor inicial. En el pie, **Est.** muestra la latencia estimada de salida y **Motor** muestra el tiempo de renderizado como porcentaje de la duración de un bloque de audio.
 
 Los loops son mono. El límite es de 60 segundos por pista a 48 kHz o menos, y de 30 segundos a 96 kHz. Al llegar al límite, la pista comienza a reproducirse. Guarda la sesión antes de salir para conservar las tomas.
@@ -89,7 +91,7 @@ ffmpeg -hide_banner -encoders | Select-String libmp3lame
 | `Ctrl+Z` | Deshacer la última capa de la pista seleccionada |
 | `Ctrl+S` | Guardar sesión |
 | `Ctrl+O` | Abrir sesión |
-| `Esc` | Detener todos los loops |
+| `Esc` | Cancelar la confirmación de **CLEAR ALL** o detener todos los loops |
 | `F11` | Alternar pantalla completa |
 
 Los atajos musicales se suspenden al editar el nombre de la sesión o el BPM y mientras hay un selector abierto.

@@ -1,5 +1,6 @@
 mod runtime;
 mod tempo_controls;
+mod transport;
 
 use std::{
     path::PathBuf,
@@ -18,6 +19,7 @@ use crate::{
     session_io::{self, Event as FileEvent, Mp3Source},
 };
 use tempo_controls::BpmControl;
+use transport::ClearConfirmation;
 
 const SESSION_NAME_ID: &str = "session-name";
 
@@ -62,6 +64,7 @@ pub(crate) struct LoopApp {
     settings_open: bool,
     tempo: Tempo,
     bpm_control: BpmControl,
+    clear_confirmation: ClearConfirmation,
     effects: EffectsConfig,
     compensation_ms: u16,
     automatic_compensation: bool,
@@ -103,6 +106,7 @@ impl LoopApp {
             settings_open: false,
             tempo: Tempo::default(),
             bpm_control: BpmControl::default(),
+            clear_confirmation: ClearConfirmation::default(),
             effects: EffectsConfig::default(),
             compensation_ms: 0,
             automatic_compensation: true,
@@ -137,6 +141,11 @@ impl LoopApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.clear_confirmation.is_armed()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.clear_confirmation.disarm();
+        }
         let typing = ctx.memory(|memory| memory.has_focus(Id::new(SESSION_NAME_ID)))
             || self.bpm_control.editing()
             || egui::Popup::is_any_open(ctx)
@@ -344,96 +353,7 @@ impl LoopApp {
             self.master = value;
         }
         let transport = layout.transport;
-        for (rect, label, hint, icon, command) in [
-            (
-                transport.play,
-                if style.compact { "PLAY" } else { "REANUDAR" },
-                "Reanudar todas las pistas",
-                Icon::Play,
-                Command::PlayAll,
-            ),
-            (
-                transport.stop,
-                if style.compact { "STOP" } else { "DETENER" },
-                "Detener todas las pistas (Esc)",
-                Icon::Stop,
-                Command::StopAll,
-            ),
-        ] {
-            if style.button(
-                ui,
-                rect,
-                Keycap {
-                    label,
-                    hint,
-                    icon: Some(icon),
-                    light: None,
-                    enabled: ready,
-                },
-            ) {
-                self.send(command);
-            }
-        }
-        if style.button(
-            ui,
-            transport.monitor,
-            Keycap {
-                label: "MONITOR",
-                hint: "Activar o desactivar la monitorización directa",
-                icon: None,
-                light: self.monitor.then_some(GREEN),
-                enabled: ready && (meters.capture_active || self.monitor),
-            },
-        ) && self.send(Command::Monitor(!self.monitor))
-        {
-            self.monitor = !self.monitor;
-        }
-        let master_status = self.master_status;
-        let seconds = self.telemetry.master_frames / self.rate().max(1) as usize;
-        let duration = format!("■ {:02}:{:02}", seconds / 60, seconds % 60);
-        if style.button(
-            ui,
-            transport.record_mix,
-            Keycap {
-                label: match master_status {
-                    MasterStatus::Idle => "REC MIX",
-                    MasterStatus::Recording => &duration,
-                    MasterStatus::Finishing => "CERRANDO",
-                },
-                hint: "Grabar la mezcla y el micrófono. Pulsa otra vez para terminar.",
-                icon: (master_status == MasterStatus::Idle).then_some(Icon::Record),
-                light: (master_status != MasterStatus::Idle).then_some(RED),
-                enabled: match master_status {
-                    MasterStatus::Idle => ready && !self.busy(),
-                    MasterStatus::Recording => true,
-                    MasterStatus::Finishing => false,
-                },
-            },
-        ) {
-            self.toggle_master();
-        }
-        self.metronome(ui, style, transport.metronome, transport.metronome_mode);
-        let mut tempo = self.tempo;
-        let sync_label = if tempo.quantize && tempo.record_bars > 0 {
-            format!("SYNC · {}", tempo.record_bars)
-        } else if style.compact {
-            "CUANT.".into()
-        } else {
-            "CUANTIZAR".into()
-        };
-        if style.button(
-            ui,
-            transport.quantize,
-            keycap(
-                &sync_label,
-                "Grabación sincronizada. Elige la duración en la cabecera.",
-                ready,
-                tempo.quantize,
-            ),
-        ) {
-            tempo.quantize = !tempo.quantize;
-        }
-        self.set_tempo(tempo);
+        self.transport(ui, style, transport, ready);
 
         let mut effects = self.effects;
         let defaults = EffectsConfig::default();
@@ -970,7 +890,7 @@ impl eframe::App for LoopApp {
                         ("Espacio", "Acción principal de la pista"),
                         ("Q · W · E · R · T", "Silenciar o activar las pistas 1 a 5"),
                         ("Ctrl+Z", "Deshacer la última capa"),
-                        ("Esc", "Detener todas las pistas"),
+                        ("Esc", "Cancelar CLEAR ALL o detener las pistas"),
                         ("Ctrl+S", "Guardar sesión"),
                         ("Ctrl+O", "Abrir sesión"),
                         ("F11", "Alternar pantalla completa"),

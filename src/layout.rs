@@ -57,6 +57,7 @@ pub(crate) struct Transport {
     pub stop: Rect,
     pub monitor: Rect,
     pub record_mix: Rect,
+    pub clear_all: Rect,
     pub metronome: Rect,
     pub metronome_mode: Rect,
     pub quantize: Rect,
@@ -221,26 +222,38 @@ impl Grid {
         let (h_button, top, bottom, knob_w) = if compact {
             (28.0, 4.0, 34.0, 30.0)
         } else {
-            (36.0, 11.0, 55.0, 48.0)
+            (42.0, 8.0, 55.0, 48.0)
         };
         let gap = 5.0;
-        let fx_w = w * 0.41;
+        let fx_w = w * 0.36;
         let fx_cell = (fx_w - gap * 4.0) / 3.0;
         let start = x + fx_w + 7.0;
         let control_w = w - fx_w - 15.0;
         let upper_w = (control_w - gap * 2.0) / 3.0;
-        let lower_w = (control_w - gap * 3.0) / 4.0;
+        let (metro_w, mode_w, clear_w, group_gap) = if compact {
+            (46.0, 62.0, 94.0, 9.0)
+        } else {
+            (94.0, 75.0, 107.0, 11.0)
+        };
+        let playback_w = control_w - metro_w - mode_w - clear_w - 2.0 * (gap + group_gap);
+        let play_w = if compact {
+            playback_w * 0.5
+        } else {
+            playback_w * 0.55
+        };
+        let metro_x = playback_w + gap + group_gap;
         let upper = |i: f32| self.rect(start + i * (upper_w + gap), y + top, upper_w, h_button);
-        let lower = |i: f32| self.rect(start + i * (lower_w + gap), y + bottom, lower_w, h_button);
+        let lower = |offset, width| self.rect(start + offset, y + bottom, width, h_button);
         Transport {
             panel: self.rect(x, y, w, h),
-            play: lower(0.0),
-            stop: lower(1.0),
-            metronome: lower(2.0),
-            metronome_mode: lower(3.0),
-            quantize: upper(0.0),
-            monitor: upper(1.0),
-            record_mix: upper(2.0),
+            play: lower(0.0, play_w),
+            stop: lower(play_w + gap, playback_w - play_w),
+            metronome: lower(metro_x, metro_w),
+            metronome_mode: lower(metro_x + metro_w + gap, mode_w),
+            clear_all: lower(control_w - clear_w, clear_w),
+            record_mix: upper(0.0),
+            quantize: upper(1.0),
+            monitor: upper(2.0),
             knobs: std::array::from_fn(|i| {
                 self.rect(
                     x + gap + i as f32 * (fx_cell + gap) + (fx_cell - knob_w) * 0.5,

@@ -21,6 +21,7 @@ pub(crate) enum Command {
     Solo(usize),
     PlayAll,
     StopAll,
+    ClearAll,
     InputGain(f32),
     MasterVolume(f32),
     Monitor(bool),
@@ -143,6 +144,14 @@ impl Engine {
             Command::StopAll => {
                 self.pending.fill(None);
                 self.tracks.iter_mut().for_each(Track::stop);
+            }
+            Command::ClearAll => {
+                self.pending.fill(None);
+                self.recording_too_long.fill(false);
+                self.solo = None;
+                for track in &mut self.tracks {
+                    track.apply(Action::Clear);
+                }
             }
             Command::InputGain(gain) => self.target_input_gain = gain.clamp(0.0, 2.0),
             Command::MasterVolume(volume) => self.target_master_volume = volume.clamp(0.0, 1.0),
