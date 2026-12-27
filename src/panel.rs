@@ -19,7 +19,7 @@ pub(crate) const COLORS: [Color32; 5] = [
     Color32::from_rgb(255, 166, 73),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Play,
     Stop,
@@ -28,6 +28,7 @@ pub(crate) enum Icon {
     Save,
     Open,
     Fullscreen,
+    Chevron,
 }
 
 pub(crate) struct Keycap<'a> {
@@ -113,6 +114,10 @@ impl Style {
     }
 
     pub fn button(self, ui: &Ui, rect: Rect, spec: Keycap<'_>) -> bool {
+        self.button_response(ui, rect, spec).clicked()
+    }
+
+    pub fn button_response(self, ui: &Ui, rect: Rect, spec: Keycap<'_>) -> Response {
         let response = interact(
             ui,
             rect,
@@ -144,7 +149,22 @@ impl Style {
         } else {
             DIM.gamma_multiply(0.57)
         };
-        if spec.label.is_empty() {
+        if spec.icon == Some(Icon::Chevron) {
+            symbol(
+                p,
+                Icon::Chevron,
+                rect.right_center() - vec2(9.0 * self.scale, 0.0),
+                6.0 * self.scale,
+                color,
+            );
+            p.text(
+                rect.center() - vec2(5.0 * self.scale, 0.0),
+                Align2::CENTER_CENTER,
+                spec.label,
+                self.font(if self.compact { 11.0 } else { 13.0 }),
+                color,
+            );
+        } else if spec.label.is_empty() {
             if let Some(icon) = spec.icon {
                 symbol(p, icon, rect.center(), 15.0 * self.scale, color);
             }
@@ -175,9 +195,7 @@ impl Style {
                 color,
             );
         }
-        let clicked = spec.enabled && response.clicked();
-        response.on_hover_text(spec.hint);
-        clicked
+        response.on_hover_text(spec.hint)
     }
 
     pub fn knob(
@@ -642,6 +660,13 @@ fn symbol(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
                     p.line_segment([corner, corner - vec2(x * r * 0.68, 0.0)], stroke);
                     p.line_segment([corner, corner - vec2(0.0, y * r * 0.68)], stroke);
                 }
+            }
+        }
+        Icon::Chevron => {
+            let tip = center + vec2(0.0, r * 0.45);
+            let stroke = Stroke::new(size * 0.20, color);
+            for side in [-1.0, 1.0] {
+                p.line_segment([center + vec2(side * r, -r * 0.45), tip], stroke);
             }
         }
     }

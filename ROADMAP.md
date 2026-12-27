@@ -1,18 +1,16 @@
 # Próxima revisión de diseño
 
-La idea es usar el panel principal como consola para tocar en vivo. Estas propuestas se revisarán antes de cambiar la interfaz.
+La idea es usar el panel principal como consola para tocar en vivo.
 
 ## Tempo y compás en la cabecera
 
-- Reunir el BPM, la métrica y la duración de la grabación sincronizada en el cuadro de tempo. Probar el arrastre vertical para ajustar el BPM y el doble clic para escribir una cifra exacta.
-- Abrir un selector breve al pulsar la métrica o la duración. Mostrar claramente el número de tiempos por compás y el número de compases que durará la toma.
-- Retirar **−** y **+** cuando funcione la edición directa. Evaluar la rueda sobre el BPM como atajo opcional y comprobar que mover el ratón durante una interpretación no provoque cambios involuntarios.
-- Probar los cambios con un loop en marcha. Actualmente los loops grabados conservan su duración cuando cambia el BPM y una pista audible puede fijar la referencia de la siguiente toma. La cabecera debe permitir entender qué referencia se está usando.
+- Implementado. El BPM se ajusta con arrastre vertical o doble clic. El compás y la duración de la toma se eligen en selectores de la cabecera.
+- La cabecera muestra el pulso del reloj y la referencia de la próxima toma. Los loops grabados conservan su duración cuando cambia el BPM.
 
 ## Metrónomo y ajustes técnicos
 
-- Llevar al panel principal los estados **Apagado**, **Visual** y **Audible**. Probar un botón principal para encender o apagar y un selector visible al lado para escoger el modo. Valorar el ciclo de tres estados si se puede elegir **Visual** sin pasar por **Audible**.
-- Mantener en **CFG** los dispositivos de entrada y salida, el búfer, la compensación de grabación, el volumen del metrónomo y la opción de delay libre o sincronizado.
+- Implementado. El botón del metrónomo recupera el último modo usado y el selector contiguo permite elegir **Apagado**, **Visual** o **Audible**.
+- **CFG** reúne los dispositivos de entrada y salida, el búfer, la compensación de grabación, el volumen del metrónomo y la opción de delay libre o sincronizado.
 
 ## Botones de transporte
 
@@ -29,11 +27,11 @@ La idea es usar el panel principal como consola para tocar en vivo. Estas propue
 
 - **LOOPS**. Un fader para el conjunto de las cinco pistas, después de sus volúmenes, **SOLO**, **MUTE** y los efectos. Ajusta cuánto acompañamiento se escucha y cuánto entra en **REC MIX**, conservando el equilibrio entre pistas.
 - **VOZ**. Un fader para el micrófono o instrumento en la mezcla general. **ENTRADA** sigue ajustando la señal con la que se graban las pistas y las capas. **VOZ** ajusta la señal que recibe **REC MIX** y la que se escucha al activar **MONITOR**. Mantener la compensación de latencia del micrófono en la toma general.
-- Probar los dos faders juntos y visibles en el panel principal, cerca de **REC MIX**. Añadir medidores para **LOOPS** y **VOZ** después de sus faders y antes del volumen master, para poder preparar el balance con el monitor apagado y antes de grabar. Revisar el espacio de la vista compacta cuando salgan los botones **−** y **+**. Si hace falta plegar el grupo, dejarlo accesible también antes de activar **REC MIX**.
+- Probar los dos faders juntos y visibles en el panel principal, cerca de **REC MIX**. Añadir medidores para **LOOPS** y **VOZ** después de sus faders y antes del volumen master, para poder preparar el balance con el monitor apagado y antes de grabar. Revisar el espacio de la vista compacta. Si hace falta plegar el grupo, dejarlo accesible también antes de activar **REC MIX**.
 - Evaluar **DIM** manual después de probar ambos faders. Probar una atenuación temporal de 3 o 6 dB en los loops y una transición suave al recuperar el nivel. Dejar para otra revisión el ducking automático, que respondería al nivel del micrófono.
 
 ## Orden propuesto
 
-Empezar por la cabecera y el acceso directo al modo del metrónomo. Probarlos en la vista normal y en la compacta antes de decidir cuánto espacio queda para los iconos y **CLEAR ALL**.
+Continuar con los iconos del transporte y el espacio para **CLEAR ALL** en las vistas normal y compacta.
 
 Con el transporte reorganizado, probar el grupo **LOOPS / VOZ** con una toma real de voz encima de varias pistas.

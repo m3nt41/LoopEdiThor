@@ -23,7 +23,7 @@ pub(crate) struct Header {
     pub panel: Rect,
     pub brand: Rect,
     pub session: Rect,
-    pub tempo: Rect,
+    pub tempo: TempoPanel,
     pub scope: Rect,
     pub save: Rect,
     pub open: Rect,
@@ -31,6 +31,16 @@ pub(crate) struct Header {
     pub settings: Rect,
     pub shortcuts: Rect,
     pub fullscreen: Rect,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TempoPanel {
+    pub panel: Rect,
+    pub bpm: Rect,
+    pub meter: Rect,
+    pub length: Rect,
+    pub pulse: Rect,
+    pub reference: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -48,9 +58,8 @@ pub(crate) struct Transport {
     pub monitor: Rect,
     pub record_mix: Rect,
     pub metronome: Rect,
+    pub metronome_mode: Rect,
     pub quantize: Rect,
-    pub faster: Rect,
-    pub slower: Rect,
     pub knobs: [Rect; 3],
     pub effects: [Rect; 3],
 }
@@ -137,25 +146,40 @@ impl Grid {
     }
 
     fn header(&self, x: f32, w: f32, h: f32, compact: bool) -> Header {
-        let brand_w = if compact { 174.0 } else { 284.0 };
+        let brand_w = if compact { 150.0 } else { 284.0 };
         let center = x + brand_w + 12.0;
         let button_w = if compact { 34.0 } else { 42.0 };
         let right = x + w - (button_w + 6.0) * 6.0 - 2.0;
         let y = x;
         let button_y = y + (h - 32.0) / 2.0;
         let button = |i: f32| self.rect(right + i * (button_w + 6.0), button_y, button_w, 32.0);
-        let (session, tempo, scope) = if compact {
+        let (session, tempo_x, tempo_y, tempo_h, scope) = if compact {
             (
-                self.rect(center, y + 8.0, 128.0, 30.0),
-                self.rect(center + 134.0, y + 8.0, 111.0, 30.0),
-                self.rect(center + 251.0, y + 8.0, right - center - 259.0, 30.0),
+                self.rect(center, y + 8.0, 118.0, 30.0),
+                center + 124.0,
+                y + 2.0,
+                42.0,
+                self.rect(center + 366.0, y + 8.0, right - center - 374.0, 30.0),
             )
         } else {
             (
                 self.rect(center, y + 7.0, 302.0, 30.0),
-                self.rect(center + 310.0, y + 7.0, 145.0, 30.0),
-                self.rect(center, y + 40.0, right - center - 12.0, 29.0),
+                center + 310.0,
+                y + 7.0,
+                62.0,
+                self.rect(center, y + 40.0, 302.0, 29.0),
             )
+        };
+        let row = if compact { 28.0 } else { 33.0 };
+        let readout_y = tempo_y + row + 1.0;
+        let readout_h = tempo_h - row - 2.0;
+        let tempo = TempoPanel {
+            panel: self.rect(tempo_x, tempo_y, 236.0, tempo_h),
+            bpm: self.rect(tempo_x + 2.0, tempo_y + 1.0, 70.0, row),
+            meter: self.rect(tempo_x + 74.0, tempo_y + 1.0, 48.0, row),
+            length: self.rect(tempo_x + 124.0, tempo_y + 1.0, 110.0, row),
+            pulse: self.rect(tempo_x + 2.0, readout_y, 105.0, readout_h),
+            reference: self.rect(tempo_x + 108.0, readout_y, 126.0, readout_h),
         };
         Header {
             panel: self.rect(x, y, w, h),
@@ -194,30 +218,29 @@ impl Grid {
     }
 
     fn transport(&self, x: f32, y: f32, w: f32, h: f32, compact: bool) -> Transport {
-        let (h_button, top, bottom, step_w, knob_w) = if compact {
-            (28.0, 4.0, 34.0, 34.0, 30.0)
+        let (h_button, top, bottom, knob_w) = if compact {
+            (28.0, 4.0, 34.0, 30.0)
         } else {
-            (36.0, 11.0, 55.0, 45.0, 48.0)
+            (36.0, 11.0, 55.0, 48.0)
         };
         let gap = 5.0;
         let fx_w = w * 0.41;
         let fx_cell = (fx_w - gap * 4.0) / 3.0;
         let start = x + fx_w + 7.0;
         let control_w = w - fx_w - 15.0;
-        let toggle_w = (control_w - gap * 3.0) / 4.0;
-        let button_w = (control_w - step_w * 2.0 - gap * 3.0) / 2.0;
-        let upper = |i: f32| self.rect(start + i * (toggle_w + gap), y + top, toggle_w, h_button);
-        let lower = |dx, width| self.rect(start + dx, y + bottom, width, h_button);
+        let upper_w = (control_w - gap * 2.0) / 3.0;
+        let lower_w = (control_w - gap * 3.0) / 4.0;
+        let upper = |i: f32| self.rect(start + i * (upper_w + gap), y + top, upper_w, h_button);
+        let lower = |i: f32| self.rect(start + i * (lower_w + gap), y + bottom, lower_w, h_button);
         Transport {
             panel: self.rect(x, y, w, h),
-            play: lower(0.0, button_w),
-            stop: lower(button_w + gap, button_w),
-            slower: lower(2.0 * (button_w + gap), step_w),
-            faster: lower(2.0 * (button_w + gap) + step_w + gap, step_w),
-            metronome: upper(0.0),
-            quantize: upper(1.0),
-            monitor: upper(2.0),
-            record_mix: upper(3.0),
+            play: lower(0.0),
+            stop: lower(1.0),
+            metronome: lower(2.0),
+            metronome_mode: lower(3.0),
+            quantize: upper(0.0),
+            monitor: upper(1.0),
+            record_mix: upper(2.0),
             knobs: std::array::from_fn(|i| {
                 self.rect(
                     x + gap + i as f32 * (fx_cell + gap) + (fx_cell - knob_w) * 0.5,

@@ -58,7 +58,7 @@ fn check(layout: &Layout, available: Rect) {
         &[
             header.brand,
             header.session,
-            header.tempo,
+            header.tempo.panel,
             header.scope,
             header.save,
             header.open,
@@ -66,6 +66,17 @@ fn check(layout: &Layout, available: Rect) {
             header.settings,
             header.shortcuts,
             header.fullscreen,
+        ],
+    );
+    let tempo_controls = [header.tempo.bpm, header.tempo.meter, header.tempo.length];
+    within(
+        header.tempo.panel,
+        &[
+            header.tempo.bpm,
+            header.tempo.meter,
+            header.tempo.length,
+            header.tempo.pulse,
+            header.tempo.reference,
         ],
     );
     within(input.panel, &[input.knob, input.meter]);
@@ -77,8 +88,7 @@ fn check(layout: &Layout, available: Rect) {
         transport.record_mix,
         transport.metronome,
         transport.quantize,
-        transport.slower,
-        transport.faster,
+        transport.metronome_mode,
     ];
     let mut transport_controls = sliders_and_buttons.to_vec();
     transport_controls.extend(transport.knobs);
@@ -108,6 +118,7 @@ fn check(layout: &Layout, available: Rect) {
         footer.retry,
     ];
     buttons.extend(sliders_and_buttons);
+    buttons.extend(tempo_controls);
     buttons.extend(transport.effects);
     for track in &tracks {
         let mut items = vec![

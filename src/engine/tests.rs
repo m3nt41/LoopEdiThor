@@ -316,6 +316,7 @@ fn transport_stop_cancels_queued_capture_and_click_is_not_recorded() {
 #[test]
 fn fixed_take_starts_immediately_while_playing_and_closes_on_the_same_phase() {
     let mut engine = unity_engine(1_000);
+    assert_eq!(engine.snapshot().recording_reference, None);
     record(&mut engine, 0, 2_000, 0.2);
     command(&mut engine, 0, Action::Main);
     for _ in 0..1_000 {
@@ -323,11 +324,15 @@ fn fixed_take_starts_immediately_while_playing_and_closes_on_the_same_phase() {
     }
     engine.set_recording_latency(25);
     engine.apply(Command::Tempo(Tempo {
+        bpm: 130,
+        beats: 3,
         quantize: true,
         ..Tempo::default()
     }));
     command(&mut engine, 1, Action::Record);
     let armed = engine.snapshot();
+    assert_eq!(armed.recording_reference, Some(0));
+    assert_eq!(armed.tracks[0].frames, 2_000);
     assert_eq!(armed.tracks[1].state, State::Recording);
     assert_eq!(armed.pending[1], Pending::None);
     assert_eq!(armed.tracks[1].timed, Some((0, 2_000)));

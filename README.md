@@ -34,7 +34,7 @@ Después de compilar, ejecuta este comando desde la carpeta del proyecto. Crea *
 ## Probar el audio
 
 1. Elige los dispositivos en **CFG** o pulsa las etiquetas de entrada y salida del pie. El valor inicial usa los predeterminados de Windows. Habla y comprueba que el medidor **Entrada** responde. **MONITOR** empieza desactivado.
-2. Activa **Cuantizar** y elige una duración en **CFG**. Pulsa **REC** o el botón circular de una pista vacía. La toma comienza al pulsar y se cierra tras la duración elegida. Si una pista ya suena, la nueva entra en su misma fase musical. En grabación libre, vuelve a pulsar para cerrar.
+2. Activa **Cuantizar** y elige una duración en la cabecera. Pulsa **REC** o el botón circular de una pista vacía. La toma comienza al pulsar y se cierra tras la duración elegida. Si una pista ya suena, la nueva entra en su misma fase musical. En grabación libre, vuelve a pulsar para cerrar.
 3. Pulsa **OVERDUB** (o **DUB** en la vista compacta). Con duración sincronizada, la capa empieza al pulsar y se cierra tras una vuelta del loop. En modo manual, pulsa otra vez para cerrar. **UNDO** recupera el sonido y la forma de onda anteriores.
 4. Graba en las otras pistas mientras la primera sigue sonando. **SOLO** aísla una pista mientras las demás conservan su posición. Vuelve a pulsarlo para recuperar la mezcla. **MUTE** conserva su ajuste durante el solo. Los controles de transporte de arriba actúan sobre todas las pistas.
 5. Si se pierde un dispositivo, **Reintentar audio** recupera las muestras capturadas hasta la interrupción. También puedes aplicar otra entrada o salida desde **CFG**. Para abrir un micrófono en Windows, revisa los permisos de micrófono para aplicaciones de escritorio.
@@ -49,10 +49,10 @@ LoopEdiThor graba la señal que entrega la entrada seleccionada. Si el jack o el
 
 ## Tempo y efectos
 
-- Ajusta el BPM con **−** y **+**. **CFG** permite editar el valor y elegir compases de 2/4 a 8/4. Para una frase de ocho pulsos con acento cada cuatro, elige 4/4 y una duración de 2 compases.
-- Activa **Metrónomo** para oír el pulso y el primer tiempo acentuado. En **CFG** puedes ajustar su volumen o marcar **Metrónomo solo visual**. En ese modo, pulsa **PULSO** para seguir las luces de la cabecera y del botón con el clic silenciado. La primera luz del compás es roja.
-- Activa **Cuantizar** y elige **1, 2, 4 u 8 compases** en **CFG**. **REC** empieza inmediatamente y termina solo. El tiempo restante y el anillo muestran el avance de la toma. Para overdub, la duración es una vuelta de la pista. **STOP** permite terminar antes.
-- Si ya suena un loop, sirve de referencia para las nuevas tomas. La fase se guarda con cada pista sincronizada, así que puedes detenerla y reanudarla en el punto correspondiente del ciclo.
+- Arrastra el BPM hacia arriba o abajo en la cabecera. Haz doble clic para escribir una cifra exacta y pulsa `Enter` para aplicarla o `Esc` para cancelar. Pulsa la métrica para elegir de 2/4 a 8/4. Para una frase de ocho pulsos con acento cada cuatro, elige 4/4 y una duración de 2 compases.
+- El selector junto a **Metrónomo** ofrece **Apagado**, **Visual** y **Audible**. El botón enciende o apaga el último modo usado. Las luces marcan el pulso y la primera luz del compás es roja. Ajusta el volumen del clic en **CFG**.
+- Activa **Cuantizar** y elige **1, 2, 4 u 8 compases** en la cabecera. **REC** empieza inmediatamente y termina solo. El tiempo restante y el anillo muestran el avance de la toma. Para overdub, la duración es una vuelta de la pista. **STOP** permite terminar antes.
+- La cabecera indica si la próxima toma es libre, sigue el reloj o toma como referencia una pista audible. La fase se guarda con cada pista sincronizada, así que puedes detenerla y reanudarla en el punto correspondiente del ciclo.
 - **Manual al compás** conserva el armado y cierre en el siguiente primer tiempo. Con **Cuantizar** apagado, grabas y cierras en el momento de cada pulsación. **Esc** cancela las acciones pendientes y detiene las pistas.
 - **REV**, **DLY** y **LPF** encienden la reverb, el delay y el filtro paso bajo. Los potenciómetros ajustan la cantidad de reverb y delay y la frecuencia del filtro. El delay usa una negra al sincronizarse, o 375 ms en modo libre (en **CFG**).
 - El BPM cambia el reloj, el metrónomo y el delay sincronizado. Los loops ya grabados conservan su duración original.
@@ -92,7 +92,7 @@ ffmpeg -hide_banner -encoders | Select-String libmp3lame
 | `Esc` | Detener todos los loops |
 | `F11` | Alternar pantalla completa |
 
-Los atajos musicales se suspenden al editar el nombre de la sesión.
+Los atajos musicales se suspenden al editar el nombre de la sesión o el BPM y mientras hay un selector abierto.
 
 ## Comprobar el escalado en Windows
 

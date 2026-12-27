@@ -290,10 +290,11 @@ impl Track {
         }
     }
 
-    pub fn reference(&self, now: i64) -> Option<(usize, Option<u8>, i64)> {
-        if self.muted || !matches!(self.state, State::Playing | State::Overdubbing) {
-            return None;
-        }
+    pub fn is_recording_reference(&self) -> bool {
+        !self.muted && matches!(self.state, State::Playing | State::Overdubbing)
+    }
+
+    pub fn reference_timing(&self, now: i64) -> (usize, Option<u8>, i64) {
         let (bars, bar_zero) = self
             .sync
             .map_or((None, now - self.position as i64), |sync| {
@@ -302,7 +303,7 @@ impl Track {
                     sync.sample_zero - sync.timing.phase_frames as i64,
                 )
             });
-        Some((self.frames, bars, bar_zero))
+        (self.frames, bars, bar_zero)
     }
 
     pub fn start_fixed(&mut self, frames: usize, bars: u8, now: i64, bar_zero: i64) {

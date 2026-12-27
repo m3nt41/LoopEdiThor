@@ -54,6 +54,7 @@ pub(crate) struct Snapshot {
     pub meters: Meters,
     pub beat: u8,
     pub beat_fraction: f32,
+    pub recording_reference: Option<usize>,
 }
 
 pub(crate) struct Engine {
@@ -270,15 +271,16 @@ impl Engine {
         }
     }
 
+    fn recording_reference(&self) -> Option<(usize, &Track)> {
+        self.tracks.iter().enumerate().find(|(index, track)| {
+            self.solo.is_none_or(|solo| solo == *index) && track.is_recording_reference()
+        })
+    }
+
     fn fixed_length(&self, bars: u8) -> (usize, i64) {
         let nominal_bar = self.clock.frames_for_bars(1).max(1);
-        if let Some((length, reference_bars, origin)) = self
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| self.solo.is_none_or(|solo| solo == *index))
-            .find_map(|(_, track)| track.reference(self.rendered_frames))
-        {
+        if let Some((_, track)) = self.recording_reference() {
+            let (length, reference_bars, origin) = track.reference_timing(self.rendered_frames);
             let reference_bars = reference_bars.map_or_else(
                 || ((length + nominal_bar / 2) / nominal_bar).max(1),
                 usize::from,
@@ -354,6 +356,7 @@ impl Engine {
             meters,
             beat: self.clock.beat,
             beat_fraction: self.clock.beat_fraction(),
+            recording_reference: self.recording_reference().map(|(index, _)| index),
         }
     }
 

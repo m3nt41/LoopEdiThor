@@ -1,4 +1,5 @@
 mod runtime;
+mod tempo_controls;
 
 use std::{
     path::PathBuf,
@@ -10,15 +11,13 @@ use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::{
     audio::{Audio, Catalog, Choice, DeviceInfo, MasterTake, Options, Telemetry},
-    engine::{
-        Action, BEATS_PER_BAR, Command, EffectsConfig, Pending, RECORD_LENGTHS, State, TRACK_COUNT,
-        Tempo, TrackSnapshot,
-    },
+    engine::{Action, Command, EffectsConfig, Pending, State, TRACK_COUNT, Tempo, TrackSnapshot},
     layout::{Footer, Header, Layout, Track},
     panel::{COLORS, DIM, GREEN, INK, Icon, Keycap, RED, Style},
     session::{MAX_COMPENSATION_MS, Session},
     session_io::{self, Event as FileEvent, Mp3Source},
 };
+use tempo_controls::BpmControl;
 
 const SESSION_NAME_ID: &str = "session-name";
 
@@ -62,6 +61,7 @@ pub(crate) struct LoopApp {
     help_open: bool,
     settings_open: bool,
     tempo: Tempo,
+    bpm_control: BpmControl,
     effects: EffectsConfig,
     compensation_ms: u16,
     automatic_compensation: bool,
@@ -102,6 +102,7 @@ impl LoopApp {
             help_open: false,
             settings_open: false,
             tempo: Tempo::default(),
+            bpm_control: BpmControl::default(),
             effects: EffectsConfig::default(),
             compensation_ms: 0,
             automatic_compensation: true,
@@ -137,6 +138,8 @@ impl LoopApp {
 
     fn keyboard(&mut self, ctx: &egui::Context) {
         let typing = ctx.memory(|memory| memory.has_focus(Id::new(SESSION_NAME_ID)))
+            || self.bpm_control.editing()
+            || egui::Popup::is_any_open(ctx)
             || (self.settings_open && ctx.egui_wants_keyboard_input());
         let shortcuts = ctx.input_mut(|input| {
             let mut shortcuts = Vec::new();
@@ -232,54 +235,13 @@ impl LoopApp {
             .chain(&self.history[..self.history_next])
             .copied();
         style.scope(p, layout.scope, history);
-        style.recess(p, layout.tempo);
-        let beat = self.telemetry.engine.beat;
-        let marking_time = self.rate() > 0 && (self.tempo.metronome || self.tempo.quantize);
-        let center = layout.tempo.center();
-        p.text(
-            center - vec2(0.0, if marking_time { 5.0 } else { 0.0 }) * style.scale,
-            Align2::CENTER_CENTER,
-            format!("{} BPM · {}/4", self.tempo.bpm, self.tempo.beats),
-            style.mono(if style.compact { 11.0 } else { 13.0 }),
-            INK,
-        );
-        if marking_time {
-            let spacing = 12.0 * style.scale;
-            let first_x = center.x - f32::from(self.tempo.beats - 1) * spacing * 0.5;
-            for time in 0..self.tempo.beats {
-                let active = time == beat;
-                let color = if time == 0 { RED } else { GREEN };
-                let position = pos2(
-                    first_x + f32::from(time) * spacing,
-                    center.y + 8.0 * style.scale,
-                );
-                let radius = if time == 0 { 3.5 } else { 2.8 } * style.scale;
-                p.circle_filled(
-                    position,
-                    radius,
-                    if active {
-                        color
-                    } else {
-                        color.gamma_multiply(0.26)
-                    },
-                );
-                if active && self.telemetry.engine.beat_fraction < 0.22 {
-                    p.circle_stroke(position, radius + 1.5 * style.scale, (style.scale, color));
-                }
-            }
-        }
-        ui.interact(
-            layout.tempo,
-            ui.make_persistent_id("tiempo-actual"),
-            Sense::hover(),
-        )
-        .on_hover_text("Tempo, compás y tiempo actual");
         ui.interact(
             layout.scope,
             ui.make_persistent_id("master-scope"),
             Sense::hover(),
         )
         .on_hover_text("Historial de picos de la salida master");
+        self.tempo_panel(ui, style, layout.tempo);
         if style.button(
             ui,
             layout.shortcuts,
@@ -450,38 +412,8 @@ impl LoopApp {
         ) {
             self.toggle_master();
         }
+        self.metronome(ui, style, transport.metronome, transport.metronome_mode);
         let mut tempo = self.tempo;
-        let beat = self.telemetry.engine.beat;
-        let metronome_light = tempo.metronome.then(|| {
-            if tempo.metronome_visual_only {
-                if self.telemetry.engine.beat_fraction < 0.22 {
-                    if beat == 0 { RED } else { GREEN }
-                } else {
-                    GREEN.gamma_multiply(0.60)
-                }
-            } else {
-                GREEN
-            }
-        });
-        if style.button(
-            ui,
-            transport.metronome,
-            Keycap {
-                label: if tempo.metronome_visual_only {
-                    "PULSO"
-                } else if style.compact {
-                    "METRO"
-                } else {
-                    "METRÓNOMO"
-                },
-                hint: "Activar el metrónomo. Ajusta el modo y el volumen en CFG.",
-                icon: None,
-                light: metronome_light,
-                enabled: ready,
-            },
-        ) {
-            tempo.metronome = !tempo.metronome;
-        }
         let sync_label = if tempo.quantize && tempo.record_bars > 0 {
             format!("SYNC · {}", tempo.record_bars)
         } else if style.compact {
@@ -494,26 +426,12 @@ impl LoopApp {
             transport.quantize,
             keycap(
                 &sync_label,
-                "Grabación sincronizada. Elige la longitud en CFG.",
+                "Grabación sincronizada. Elige la duración en la cabecera.",
                 ready,
                 tempo.quantize,
             ),
         ) {
             tempo.quantize = !tempo.quantize;
-        }
-        if style.button(
-            ui,
-            transport.slower,
-            keycap("−", "Bajar BPM", ready && tempo.bpm > 40, false),
-        ) {
-            tempo.bpm -= 1;
-        }
-        if style.button(
-            ui,
-            transport.faster,
-            keycap("+", "Subir BPM", ready && tempo.bpm < 240, false),
-        ) {
-            tempo.bpm += 1;
         }
         self.set_tempo(tempo);
 
@@ -603,36 +521,12 @@ impl LoopApp {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.add_enabled_ui(ready, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut tempo.bpm)
-                                .range(40..=240)
-                                .suffix(" BPM"),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut tempo.beats)
-                                .range(BEATS_PER_BAR)
-                                .suffix("/4"),
-                        );
-                    });
-                    ui.checkbox(&mut tempo.metronome_visual_only, "Metrónomo solo visual");
                     ui.add_enabled(
                         !tempo.metronome_visual_only,
                         egui::Slider::new(&mut tempo.metronome_level, 0..=100)
                             .suffix(" %")
                             .text("Volumen del metrónomo"),
                     );
-                    egui::ComboBox::from_label("Duración con sincronización")
-                        .selected_text(record_length(tempo.record_bars))
-                        .show_ui(ui, |ui| {
-                            for bars in RECORD_LENGTHS {
-                                ui.selectable_value(
-                                    &mut tempo.record_bars,
-                                    bars,
-                                    record_length(bars),
-                                );
-                            }
-                        });
                     ui.checkbox(&mut effects.delay_sync, "Delay sincronizado con el BPM");
                     ui.checkbox(&mut automatic, "Compensación automática de grabación");
                     if let Some(ms) = recording_latency_ms {
@@ -1180,14 +1074,6 @@ fn keycap<'a>(label: &'a str, hint: &'a str, enabled: bool, active: bool) -> Key
         icon: None,
         light: active.then_some(GREEN),
         enabled,
-    }
-}
-
-fn record_length(bars: u8) -> String {
-    match bars {
-        0 => "Manual al compás".into(),
-        1 => "1 compás".into(),
-        _ => format!("{bars} compases"),
     }
 }
 
