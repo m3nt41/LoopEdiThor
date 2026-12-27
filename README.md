@@ -116,3 +116,7 @@ Con FFmpeg instalado, `cargo test --locked -- --include-ignored` incluye la prue
 ## Roadmap
 
 Las ideas pendientes para la [próxima revisión de diseño](ROADMAP.md) están anotadas para discutirlas antes de implementarlas.
+
+## Licencia
+
+LoopEdiThor se distribuye bajo la [licencia MIT](LICENSE).
