@@ -284,7 +284,7 @@ impl LoopApp {
             [toggle, selector],
             [
                 Keycap {
-                    label: if style.compact { "METRO" } else { "METRÓNOMO" },
+                    label: "",
                     hint: "Encender o apagar el metrónomo en el último modo usado",
                     icon: Some(Icon::Metronome),
                     light,

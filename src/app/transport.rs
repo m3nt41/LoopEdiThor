@@ -42,17 +42,15 @@ impl ClearConfirmation {
 
 impl LoopApp {
     pub(super) fn transport(&mut self, ui: &Ui, style: Style, layout: Transport, ready: bool) {
-        for (rect, label, hint, icon, command) in [
+        for (rect, hint, icon, command) in [
             (
                 layout.play,
-                if style.compact { "PLAY" } else { "REANUDAR" },
                 "Reanudar todas las pistas",
                 Icon::Play,
                 Command::PlayAll,
             ),
             (
                 layout.stop,
-                if style.compact { "STOP" } else { "DETENER" },
                 "Detener todas las pistas (Esc)",
                 Icon::Stop,
                 Command::StopAll,
@@ -62,7 +60,7 @@ impl LoopApp {
                 ui,
                 rect,
                 Keycap {
-                    label,
+                    label: "",
                     hint,
                     icon: Some(icon),
                     light: None,

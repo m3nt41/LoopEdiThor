@@ -263,6 +263,17 @@ impl Style {
         } else {
             DIM.gamma_multiply(0.57)
         };
+        let icon_color = if spec.enabled {
+            spec.light.unwrap_or(color)
+        } else {
+            color
+        };
+        if spec.label.is_empty() {
+            if let Some(icon) = spec.icon {
+                symbol(p, icon, rect.center(), 15.0 * self.scale, icon_color);
+            }
+            return;
+        }
         let font = self.font(if self.compact { 11.0 } else { 13.0 });
         let label = p.layout_no_wrap(spec.label.into(), font, color);
         let icon_space = 15.0 * self.scale;
@@ -277,11 +288,6 @@ impl Style {
                 label_left.x + label.size().x + icon_space * 0.5
             } else {
                 label_left.x - icon_space * 0.5
-            };
-            let icon_color = if spec.enabled {
-                spec.light.unwrap_or(color)
-            } else {
-                color
             };
             symbol(
                 p,

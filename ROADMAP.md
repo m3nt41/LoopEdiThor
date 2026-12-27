@@ -9,12 +9,12 @@ La idea es usar el panel principal como consola para tocar en vivo.
 
 ## Metrónomo y ajustes técnicos
 
-- Implementado. El bloque del metrónomo reúne el interruptor, que recupera el último modo usado, y el selector **Apagado**, **Visual** o **Audible**.
+- Implementado. El icono del metrónomo enciende o apaga el último modo usado. A su lado se muestra el modo actual y una flecha abre el selector **Apagado**, **Visual** o **Audible**.
 - **CFG** reúne los dispositivos de entrada y salida, el búfer, la compensación de grabación, el volumen del metrónomo y la opción de delay libre o sincronizado.
 
 ## Botones de transporte
 
-- Implementado. **Reanudar**, **Detener** y **REC MIX** muestran el icono a la izquierda de la etiqueta en ambas vistas y en pantalla completa. El contador sigue visible mientras se graba la mezcla.
+- Implementado. **Reanudar** y **Detener** se identifican por sus iconos. **REC MIX** conserva su etiqueta y muestra el contador mientras se graba la mezcla.
 - **SYNC** muestra el número de compases o **MAN** para el modo manual al compás. **MONITOR** y **SYNC** se iluminan al activarse.
 
 ## Borrado global
